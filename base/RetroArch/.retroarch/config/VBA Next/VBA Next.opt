@@ -1,0 +1,7 @@
+vbanext_bios = "disabled"
+vbanext_cable_link = "enabled"
+vbanext_cable_players = "2"
+vbanext_rtc = "auto"
+vbanext_threaded_renderer = "enabled"
+vbanext_turbodelay = "2"
+vbanext_turboenable = "disabled"

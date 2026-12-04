@@ -61,7 +61,7 @@ static struct input_event ev;
 static int  input_fd = 0;
 static struct pollfd fds[1];
 static int is_charging = 0;
-static bool running = true;
+static volatile sig_atomic_t running = 1;
 static bool screen_on = true;
 static int animation_image = 0;
 static int animation_loop = 0;
@@ -78,19 +78,27 @@ void checkCharging(void) {
     int battery = 0;
     int voltage = 0;
 
+    /* A failed read (I2C error, empty or cut output) keeps the last state:
+       before, it counted as "unplugged" and turned the console off with the
+       cable still connected. */
     FILE *fp;
     fp = popen(cmd, "r");
+    if (fp == NULL)
+        return;
+    int fields = 0, end = 0;
     if (fgets(buf, axp_response_size, fp) != NULL)
-        sscanf(buf,  "{\"battery\":%d, \"voltage\":%d, \"charging\":%d}", &battery, &voltage, &charging);
-    pclose(fp);
-    is_charging = charging;
+        fields = sscanf(buf,  "{\"battery\":%d, \"voltage\":%d, \"charging\":%d}%n", &battery, &voltage, &charging, &end);
+    int status = pclose(fp);
+    /* whole answer (closing brace reached), axp_test ended fine, known value */
+    if (fields == 3 && end > 0 && status == 0 && charging >= 0 && charging <= 3)
+        is_charging = charging;
   } else {
     FILE *file = fopen("/sys/devices/gpiochip0/gpio/gpio59/value", "r");
     if (file!=NULL) {
-      fscanf(file, "%i", &charging);
+      if (fscanf(file, "%i", &charging) == 1 && (charging == 0 || charging == 1))
+        is_charging = charging;
       fclose(file);
     }
-    is_charging = charging;
   }
 }
 
@@ -219,8 +227,10 @@ int main(void) {
       sound = false;
     }
       
-    while (poll(fds, 1, 0)) {
-      read(input_fd, &ev, sizeof(ev));
+    /* Only read when there is data: an error on the input device (POLLERR/
+       POLLHUP) made this loop spin forever on the last event */
+    while (running && poll(fds, 1, 0) > 0 && (fds[0].revents & POLLIN)) {
+      if (read(input_fd, &ev, sizeof(ev)) != sizeof(ev)) break;
       if (ev.type != EV_KEY || ev.value > REPEAT) continue;
 
       if (ev.code == BUTTON_POWER) {

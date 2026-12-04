@@ -6,7 +6,7 @@ corename = "gpSP [plus]"
 categories = "Emulator"
 license = "GPLv2"
 permissions = ""
-display_version = "Git"
+display_version = "v1.2.0 (cable link)"
 
 # Hardware Information
 manufacturer = "Nintendo"
@@ -22,13 +22,17 @@ cheats = "false"
 input_descriptors = "true"
 memory_descriptors = "false"
 libretro_saves = "false"
+core_options = "true"
 hw_render = "false"
+needs_fullpath = "false"
+disk_control = "false"
+is_experimental = "false"
 
 # BIOS / Firmware
 firmware_count = 1
 firmware0_desc = "gba_bios.bin (Game Boy Advance BIOS)"
 firmware0_path = "gba_bios.bin"
-firmware0_opt = "false"
-notes = "(!) gba_bios.bin (md5): a860e8c0b6d573d191e4ec7db1b1e4f6"
+firmware0_opt = "true"
+notes = "(!) gba_bios.bin (md5): a860e8c0b6d573d191e4ec7db1b1e4f6|Cable Link: consoles with different BIOS use the built-in one for the session.|Every console needs the same build of this core.|The built-in BIOS also sends and takes MultiBoot programs (Start+Select at boot)."
 
-description = "A port of the lightweight gpSP Game Boy Advance emulator to libretro. Originally designed for use on the PSP via homebrew and later ported to the OpenPandora hardware, this core runs extremely fast on low-powered hardware. This speed comes at a price, though, as the core has problems with some games. For most users, mGBA or VBA-M will be better options, and this core should only be utilized in cases where those cores cannot maintain full speed."
+description = "A port of the lightweight gpSP Game Boy Advance emulator to libretro, with the link cable over netplay: Cable Link runs every GBA of the link on every console (only the buttons travel) when every console has the games being played (the same one, or different ones found in its ROM folder), and a real time cable otherwise; also the Wireless Adapter and the Pokemon and Advance Wars link modes. Its built-in BIOS sends and takes MultiBoot programs (Metroid Zero Mission to Metroid Fusion, single cartridge multiplayer). Runs extremely fast on low-powered hardware."

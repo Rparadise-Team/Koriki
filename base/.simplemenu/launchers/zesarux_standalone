@@ -1,0 +1,72 @@
+#!/bin/sh
+# Lanzador de simplemenu para ZEsarUX (ZX Spectrum Next, standalone, audio mi_ao directo)
+# Como openMSX/drastic/OpenBOR_PLUS: si audiofix esta activo hay que parar
+# audioserver para liberar mi_ao, y volver a arrancarlo al salir.
+
+runsvr=`/customer/app/jsonval audiofix`
+
+if [ "$runsvr" != "0" ]; then
+	FILE=/customer/app/axp_test
+
+	if [ -f /mnt/SDCARD/Koriki/lib/libpadsp.so ]; then
+		unset LD_PRELOAD
+	fi
+
+	if [ -f "$FILE" ]; then
+		killall audioserver
+		killall audioserver.plu
+	else
+		killall audioserver
+		killall audioserver.min
+	fi
+	FILE2=/tmp/audioserver_on
+	if [ -f "$FILE2" ]; then
+		rm /tmp/audioserver_on
+		/mnt/SDCARD/Koriki/bin/freemma > /dev/null
+	fi
+fi
+
+cd /mnt/SDCARD/App/zesarux
+
+if [ -z "$1" ]; then
+	# Desde Apps: arranca NextZXOS
+	./launch.sh
+elif [ "$(echo "${1##*.}" | tr 'A-Z' 'a-z')" = "7z" ] || [ "$(echo "${1##*.}" | tr 'A-Z' 'a-z')" = "zip" ]; then
+	# ZEsarUX no abre .7z ni .zip desde la linea de ordenes (Roms/ZXS va en .zip)
+	temp_dir=/tmp/rom
+	mkdir $temp_dir
+	case "$(echo "${1##*.}" | tr 'A-Z' 'a-z')" in
+		zip) ./bin/busybox unzip -o "$1" -d "$temp_dir" ;;
+		*)   7zr x "$1" -o"$temp_dir" ;;
+	esac
+	file_to_run=$(find "$temp_dir" -type f \( -iname "*.nex" -o -iname "*.snx" -o -iname "*.tap" -o -iname "*.tzx" -o -iname "*.z80" -o -iname "*.sna" -o -iname "*.szx" -o -iname "*.zsf" -o -iname "*.dsk" -o -iname "*.trd" -o -iname "*.scl" -o -iname "*.rzx" \) | head -n 1)
+	if [ -n "$file_to_run" ]; then
+		./launch.sh "$file_to_run"
+	else
+		echo "Not ZEsarUX game found."
+	fi
+	rm -r "$temp_dir"
+else
+	./launch.sh "$1"
+fi
+
+runsvr=`/customer/app/jsonval audiofix`
+if [ "$runsvr" != "0" ]; then
+	touch /tmp/audioserver_on
+	/mnt/SDCARD/Koriki/bin/audioserver &
+	# audioserver reopens mi_ao at -3 dB (almost full volume): put back the saved
+	# volume once it is open, as keymon/RetroArch do (vol*3-60 dB)
+	(
+		vol_db=$(( $(/customer/app/jsonval vol) * 3 - 60 ))
+		i=0
+		while [ $i -lt 50 ] && ! grep -q "^LineOut *48000" /proc/mi_modules/mi_ao/mi_ao0 2>/dev/null; do
+			sleep 0.2
+			i=$((i+1))
+		done
+		echo "set_ao_volume 0 $vol_db" > /proc/mi_modules/mi_ao/mi_ao0
+		echo "set_ao_volume 1 $vol_db" > /proc/mi_modules/mi_ao/mi_ao0
+	) &
+	if [ -f /mnt/SDCARD/Koriki/lib/libpadsp.so ]; then
+		export LD_PRELOAD=/mnt/SDCARD/Koriki/lib/libpadsp.so
+	fi
+fi

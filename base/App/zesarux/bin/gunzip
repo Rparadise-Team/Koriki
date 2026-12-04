@@ -1,0 +1,3 @@
+#!/bin/sh
+# busybox gunzip (Koriki has no symlinks on the FAT SD)
+exec "${0%/*}/busybox" gunzip "$@"

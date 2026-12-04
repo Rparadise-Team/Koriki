@@ -1,0 +1,50 @@
+;Initial ZEsarUX configuration for Koriki (Miyoo Mini).
+;launch.sh copies it to home/.zesaruxrc the first time (and when this template changes
+;version, see launch.sh). ZEsarUX rewrites that file on exit with the changes made in
+;its menu (--saveconf-on-exit). To go back to this one, delete home/.zesaruxrc
+--saveconf-on-exit
+--machine TBBlue
+--vo sdl
+--ao miao
+--zoom 1
+--disablefooter
+--nowelcomemessage
+--quickexit
+--disablemenumouse
+--hidemousepointer
+--disabletooltips
+--disable-all-first-aid
+--stats-send-already-asked
+--stats-disable-check-updates
+--stats-disable-check-yesterday-users
+--enable-mmc
+--mmc-file "@APPDIR@/data/tbblue.mmc"
+--smartloadpath "@GAMESDIR@"
+--quicksavepath "@APPDIR@/home/quicksave"
+--enable-divmmc-ports
+--tbblue-autoconfigure-sd-already-asked
+;Next turbo limited to 7 MHz: 14/28 MHz do not reach full speed on the Mini, and some
+;games hang at 3.5 MHz (Night Knight)
+--denyturbotbblueeverywhere
+--tbblue-max-turbo-everywhere 2
+;External tools shipped in bin/
+--tool-gunzip-path "@APPDIR@/bin/gunzip"
+--tool-tar-path "@APPDIR@/bin/tar"
+--tool-unrar-path "@APPDIR@/bin/unrar"
+--tool-sox-path "@APPDIR@/bin/sox"
+;Gamepad (Miyoo buttons as a real joystick, see LEEME.txt).
+;d-pad: axis 0 and 1. Buttons: A=0 B=1 X=2 Y=3 L1=4 R1=5 L2=6 R2=7 SELECT=8 START=9
+--joystickemulated "Kempston"
+--joystickevent -1 Up
+--joystickevent +1 Down
+--joystickevent -0 Left
+--joystickevent +0 Right
+--joystickevent 0 Fire
+--joystickevent 2 NumSelect
+--joystickevent 3 NumAction
+--joystickevent 4 Smartload
+--joystickevent 5 Quicksave
+--joystickevent 6 Osdkeyboard
+--joystickevent 7 TopSpeed
+--joystickevent 9 Enter
+--joystickkeybt 1 32

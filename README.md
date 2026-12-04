@@ -14,6 +14,23 @@ Although more details are given later in the [wiki](https://github.com/Rparadise
 * [Eggs](https://discordapp.com/users/778867980096241715): For its mod of RetroArch for the MiyooMini as well as some system mods such as the sound latency reduction system.
 * @shauninman: For its dockerized toolchain and [minimalist distribution](https://github.com/shauninman/MiniUI) concept which has largely inspired Koriki's design.
 
+## What's new in Koriki 1.7.2
+
+* **New standalone emulators**: FCEUX (NES/FDS), Gambatte Plus (Game Boy/Color), gpSP (GBA), RACE (Neo Geo Pocket), Oswan (WonderSwan), Temper (PC Engine/CD), openMSX (MSX) and ZEsarUX (ZX Spectrum and ZX Spectrum Next, with its own entry in the games section). Choose them from the emulator selector of each game.
+* **Link Cable over WiFi**: play with two (up to four) consoles as with the original link cable on Game Boy, Game Boy Color and Game Boy Advance, using RetroArch netplay or the "Link" menu of the gpSP and Gambatte standalones. Netplay is also available for PlayStation with PCSX ReARMed [miyoo].
+* **New Screen Mirror app** (Miyoo Mini Plus / Flip): watch and listen to your console on a TV, PC or phone from any web browser on your WiFi network, or with the **Koriki Mirror** app for Android and Fire TV, at up to 60 fps.
+* **New cores**: Ardens for Arduboy (also FX games, much faster) and Gambatte Plus, the new default for Game Boy and Game Boy Color.
+* **Faster emulators and cores**: FBNeo, PocketSNES, SameBoy, Snes9x2005, Virtual Boy, GBA cores and more, with cleaner sound. Updated PicoDrive, Genesis Plus GX, FCEUmm, TIC-80 and PCSX ReARMed.
+* **RetroArch**: instant button response by default, cloud sync conflict resolution (keep local or keep server), online updater with Koriki files and much lower sound delay.
+* **Customisable menu colours** in Screen settings → Menu colors.
+* **24 h clock** on the top bar of the menu.
+* **WiFi icon** now shows whether you are connected, disconnected or hosting an ADHOC network, and the **battery** shows the right value when you unplug the charger.
+* **More accurate battery percentage** and **real power off** on Miyoo Mini V1–V4.
+* **Better WiFi** on Miyoo Mini Plus / Flip: lower latency for netplay, faster ADHOC access point and more reliable auto-connection at boot.
+* **Gmu music player**: no more hangs, much lower battery use, and each song of a video game music file as its own track.
+* **Scraper**: no more hangs, only shows the systems you have and asks before overwriting.
+* **Faster and more stable menu**, and many bug fixes.
+
 ## Components
 
 The base of the distribution is a series of static files that can be found in the `base` directory of this repository. Over this base we have built/installed a series of projects that we will detail later. The result, i.e. the base plus the binaries, must be copied to a microSD card in FAT32 format with empty label.

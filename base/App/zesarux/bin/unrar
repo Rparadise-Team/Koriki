@@ -1,0 +1,4 @@
+#!/bin/sh
+# unrar with its own libstdc++/libgcc_s (../lib), only for this program
+d="${0%/*}"
+LD_LIBRARY_PATH="$d/../lib:$LD_LIBRARY_PATH" exec "$d/unrar.bin" "$@"

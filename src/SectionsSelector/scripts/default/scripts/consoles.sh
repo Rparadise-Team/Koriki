@@ -5,12 +5,12 @@ cat > ${consoles} <<EOF
 consoleList = NES,FDS,SNES,MSU-1,SGB,VIRTUAL BOY,SEGA SG-1000,MASTER SYSTEM,SEGA GENESIS,SEGA CD,SEGA 32X,ATARI 2600,ATARI 5200,ATARI 7800,INTELLIVISION,NEO GEO CD,PC ENGINE,PC ENGINE CD,PLAYSTATION,ODYSSEY2
 
 [NES]
-execs = /mnt/SDCARD/.simplemenu/launchers/fceumm_libretro,/mnt/SDCARD/.simplemenu/launchers/nestopia_libretro
+execs = /mnt/SDCARD/.simplemenu/launchers/fceumm_libretro,/mnt/SDCARD/.simplemenu/launchers/nestopia_libretro,/mnt/SDCARD/.simplemenu/launchers/fceux_standalone
 romDirs = /mnt/SDCARD/Roms/FC/
 romExts = .nes,.zip,.7z
 
 [FDS]
-execs = /mnt/SDCARD/.simplemenu/launchers/fceumm_libretro,/mnt/SDCARD/.simplemenu/launchers/nestopia_libretro
+execs = /mnt/SDCARD/.simplemenu/launchers/fceumm_libretro,/mnt/SDCARD/.simplemenu/launchers/nestopia_libretro,/mnt/SDCARD/.simplemenu/launchers/fceux_standalone
 romDirs = /mnt/SDCARD/Roms/FDS/
 romExts = .fds,.zip,.7z
 
@@ -20,7 +20,7 @@ romDirs = /mnt/SDCARD/Roms/SFC/
 romExts = .smc,.sfc,.zip,.7z
 
 [MSU-1]
-execs = /mnt/SDCARD/.simplemenu/launchers/msu1_libretro
+execs = /mnt/SDCARD/.simplemenu/launchers/msu1_libretro,/mnt/SDCARD/.simplemenu/launchers/snes9x_libretro
 romDirs = /mnt/SDCARD/Roms/MSU1/
 romExts = .smc,.sfc,.zip,.7z
 aliasFile = /mnt/SDCARD/.simplemenu/alias_MSU-1.txt
@@ -36,27 +36,27 @@ romDirs = /mnt/SDCARD/Roms/VB/
 romExts = .vb,.vboy,.bin,.zip,.7z
 
 [SEGA SG-1000]
-execs = /mnt/SDCARD/.simplemenu/launchers/gearsystem_libretro,/mnt/SDCARD/.simplemenu/launchers/genesis_plus_gx_libretro,/mnt/SDCARD/.simplemenu/launchers/picodrive_standalone
+execs = /mnt/SDCARD/.simplemenu/launchers/gearsystem_libretro,/mnt/SDCARD/.simplemenu/launchers/genesis_plus_gx_libretro,/mnt/SDCARD/.simplemenu/launchers/picodrive_libretro,/mnt/SDCARD/.simplemenu/launchers/picodrive_standalone,/mnt/SDCARD/.simplemenu/launchers/picodrive_netplay_libretro
 romDirs = /mnt/SDCARD/Roms/SEGASGONE/
 romExts = .zip,.sg,.7z
 
 [MASTER SYSTEM]
-execs = /mnt/SDCARD/.simplemenu/launchers/picodrive_libretro,/mnt/SDCARD/.simplemenu/launchers/genesis_plus_gx_libretro,/mnt/SDCARD/.simplemenu/launchers/gearsystem_libretro,/mnt/SDCARD/.simplemenu/launchers/picodrive_standalone
+execs = /mnt/SDCARD/.simplemenu/launchers/picodrive_libretro,/mnt/SDCARD/.simplemenu/launchers/genesis_plus_gx_libretro,/mnt/SDCARD/.simplemenu/launchers/gearsystem_libretro,/mnt/SDCARD/.simplemenu/launchers/picodrive_standalone,/mnt/SDCARD/.simplemenu/launchers/picodrive_netplay_libretro,/mnt/SDCARD/.simplemenu/launchers/smsplus_libretro
 romDirs = /mnt/SDCARD/Roms/MS/
 romExts = .zip,.sms,.7z
 
 [SEGA GENESIS]
-execs = /mnt/SDCARD/.simplemenu/launchers/picodrive_libretro,/mnt/SDCARD/.simplemenu/launchers/genesis_plus_gx_libretro,/mnt/SDCARD/.simplemenu/launchers/picodrive_standalone
+execs = /mnt/SDCARD/.simplemenu/launchers/picodrive_libretro,/mnt/SDCARD/.simplemenu/launchers/genesis_plus_gx_libretro,/mnt/SDCARD/.simplemenu/launchers/picodrive_standalone,/mnt/SDCARD/.simplemenu/launchers/picodrive_netplay_libretro,/mnt/SDCARD/.simplemenu/launchers/genesis_plus_gx_mod_libretro
 romDirs = /mnt/SDCARD/Roms/MD/
 romExts = .zip,.bin,.smd,.md,.mdx,.gen,.7z
 
 [SEGA CD]
-execs = /mnt/SDCARD/.simplemenu/launchers/picodrive_libretro,/mnt/SDCARD/.simplemenu/launchers/genesis_plus_gx_libretro,/mnt/SDCARD/.simplemenu/launchers/picodrive_standalone
+execs = /mnt/SDCARD/.simplemenu/launchers/picodrive_libretro,/mnt/SDCARD/.simplemenu/launchers/genesis_plus_gx_libretro,/mnt/SDCARD/.simplemenu/launchers/picodrive_standalone,/mnt/SDCARD/.simplemenu/launchers/picodrive_netplay_libretro
 romDirs = /mnt/SDCARD/Roms/SEGACD/
 romExts = .bin,.chd,.cue
 
 [SEGA 32X]
-execs = /mnt/SDCARD/.simplemenu/launchers/picodrive_libretro,/mnt/SDCARD/.simplemenu/launchers/picodrive_standalone
+execs = /mnt/SDCARD/.simplemenu/launchers/picodrive_libretro,/mnt/SDCARD/.simplemenu/launchers/picodrive_standalone,/mnt/SDCARD/.simplemenu/launchers/picodrive_netplay_libretro
 romDirs = /mnt/SDCARD/Roms/THIRTYTWOX/
 romExts = .zip,.32x,.7z
 
@@ -86,12 +86,12 @@ romDirs = /mnt/SDCARD/Roms/NEOCD/
 romExts = .zip,.chd
 
 [PC ENGINE]
-execs = /mnt/SDCARD/.simplemenu/launchers/mednafen_pce_fast_libretro,/mnt/SDCARD/.simplemenu/launchers/mednafen_pce_libretro,/mnt/SDCARD/.simplemenu/launchers/mednafen_supergrafx_libretro
+execs = /mnt/SDCARD/.simplemenu/launchers/mednafen_pce_fast_libretro,/mnt/SDCARD/.simplemenu/launchers/mednafen_pce_libretro,/mnt/SDCARD/.simplemenu/launchers/mednafen_supergrafx_libretro,/mnt/SDCARD/.simplemenu/launchers/temper_standalone
 romDirs = /mnt/SDCARD/Roms/PCE/
 romExts = .pce,.tg16,.cue,.zip,.7z
 
 [PC ENGINE CD]
-execs = /mnt/SDCARD/.simplemenu/launchers/mednafen_pce_fast_libretro,/mnt/SDCARD/.simplemenu/launchers/mednafen_pce_libretro,/mnt/SDCARD/.simplemenu/launchers/mednafen_supergrafx_libretro
+execs = /mnt/SDCARD/.simplemenu/launchers/mednafen_pce_fast_libretro,/mnt/SDCARD/.simplemenu/launchers/mednafen_pce_libretro,/mnt/SDCARD/.simplemenu/launchers/mednafen_supergrafx_libretro,/mnt/SDCARD/.simplemenu/launchers/temper_standalone
 romDirs = /mnt/SDCARD/Roms/PCECD/
 romExts = .pce,.tg16,.cue,.chd,.zip,.7z
 

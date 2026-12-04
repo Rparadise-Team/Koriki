@@ -228,6 +228,8 @@ char wifion[1000];
 SDL_Surface* surfaceWifiOn;
 char nowifi[1000];
 SDL_Surface* surfaceNoWifi;
+SDL_Surface* surfaceWifiDisconnected;
+SDL_Surface* surfaceWifiAp;
 int wifiX;
 int wifiY;
 int text1FontSize;

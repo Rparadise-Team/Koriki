@@ -42,5 +42,13 @@ void openRecentWindow();
 void closeSearchWindow();
 void searchInvalidateIndex();
 void handleSearchInput(int key);
+#if defined MIYOOMINI
+void drawClock(void);
+void clockTick(void);
+void clockInvalidate(void);
+struct ini_t;
+void clockThemeChanged(struct ini_t *cfg);
+extern int clockGameCountLeft;
+#endif
 
 #endif

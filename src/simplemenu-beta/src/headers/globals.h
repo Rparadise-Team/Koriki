@@ -18,6 +18,7 @@
 #define SCREEN_SETTINGS 13
 #define SEARCHING_ROMS 14
 #define SEARCHING_HISTORY 15
+#define MENU_COLORS_SETTINGS 16
 #else
 #define SEARCHING_ROMS 13
 #define SEARCHING_HISTORY 14
@@ -246,6 +247,8 @@ extern char wifion[1000];
 extern SDL_Surface* surfaceWifiOn;
 extern char nowifi[1000];
 extern SDL_Surface* surfaceNoWifi;
+extern SDL_Surface* surfaceWifiDisconnected;
+extern SDL_Surface* surfaceWifiAp;
 extern int wifiX;
 extern int wifiY;
 extern int text1FontSize;

@@ -10,6 +10,8 @@
 #include <unistd.h>
 #include <stdint.h>
 #include <limits.h>
+#include "../headers/SDL_rotozoom.h"
+#include "../headers/menu_colors.h"
 #include <sys/stat.h>
 #include <dirent.h>
 #include "../headers/cJSON.h"
@@ -220,20 +222,20 @@ void drawCurrentLetter(char *letter, int textColor[], int x, int y) {
 }
 
 void drawBigWhiteText(char *text) {
-	int white[3]={253, 35, 39};
+	int *white = menuColor(MENU_COLOR_TEXT);
 	drawTextOnScreen(BIGFont, NULL, SCREEN_WIDTH/2, SCREEN_HEIGHT/2, text, white, VAlignMiddle | HAlignCenter, (int[]){}, 0);
 }
 
 void drawLoadingText() {
 	#ifndef NOLOADING
-	int white[3]={253, 35, 39};
+	int *white = menuColor(MENU_COLOR_TEXT);
 	drawTextOnScreen(settingsFooterFont, NULL, SCREEN_WIDTH-calculateProportionalSizeOrDistance1(44), SCREEN_HEIGHT-calculateProportionalSizeOrDistance1(8), "LOADING...", white, VAlignMiddle | HAlignCenter, (int[]){}, 0);
 	refreshScreen();
 	#endif
 }
 
 void drawCopyingText() {
-	int white[3]={253, 35, 39};
+	int *white = menuColor(MENU_COLOR_TEXT);
 	drawTextOnScreen(settingsFooterFont, NULL, SCREEN_WIDTH/2, SCREEN_HEIGHT/2, "COPYING FILES, PLEASE WAIT", white, VAlignMiddle | HAlignCenter, (int[]){}, 0);
 }
 
@@ -253,6 +255,11 @@ void drawGameNumber(char *buf, int x, int y) {
 		hAlign = HAlignRight;
 	}
 	drawTextOnScreen(inMenuGameCountFont, outlineCustomCountFont, x, y, buf, CURRENT_SECTION.fullscreenMenuItemsColor, VAlignMiddle|hAlign, CURRENT_SECTION.fullScreenMenuBackgroundColor, 0);
+#if defined MIYOOMINI
+	int w = 0;
+	TTF_SizeUTF8(inMenuGameCountFont, buf, &w, NULL);
+	clockGameCountLeft = hAlign == HAlignRight ? x - w : hAlign == HAlignCenter ? x - w / 2 : x;
+#endif
 }
 
 void drawSettingsOptionValueOnScreen(char *value, int position, int txtColor[]) {
@@ -415,13 +422,48 @@ void drawNonShadedGameNameOnScreenPicMode(char *buf, int position) {
 	drawTextOnScreen(font, outlineFont, 5, position, buf, color, VAlignMiddle | HAlignLeft, (int[]){}, 0);
 }
 
+/* Last game art already loaded and scaled. The menu is redrawn ~5.5 times per
+   second while a long selected name scrolls; reloading the PNG from the SD and
+   rescaling it every time cost most of SimpleMenu's CPU in the menu (measured
+   on Plus: 15-18 % of a core). Same picture is shown: scaling is done exactly
+   like drawImage(). */
+static char artCacheFile[600] = "";
+static SDL_Surface *artCacheSurface = NULL;
+static double artCacheW = -1, artCacheH = -1;
+static int artCacheBoxW = -1, artCacheBoxH = -1;
+
+static SDL_Surface *scaleLikeDrawImage(SDL_Surface *image, double newwidth, double newheight, int smoothing) {
+	double zoomx, zoomy;
+	SDL_Surface *sized;
+	if (((int)newwidth<(int)(image->w/2))&&(int)(image->w/2)%(int)newwidth==0) {
+		zoomx = (float)image->w/newwidth;
+		zoomy = (float)image->h/newheight;
+		sized = shrinkSurface(image, zoomx, zoomy);
+	} else {
+		zoomx = newwidth  / (float)image->w;
+		zoomy = newheight / (float)image->h;
+		sized = zoomSurface(image, zoomx, zoomy, smoothing);
+	}
+	if (sized != NULL && (image->flags & SDL_SRCCOLORKEY)) {
+		SDL_SetColorKey(sized, SDL_SRCCOLORKEY, image->format->colorkey);
+	}
+	return sized;
+}
+
 void displayImageOnMenuScreen(char *fileName) {
 	SDL_Surface *screenshot=NULL;
+	int cached = 0;
 
 	if(showArt) {
-		screenshot = loadImage(fileName);
-		if(screenshot==NULL)
-			screenshot = loadImage(menuSections[currentSectionNumber].noArtPicture);
+		if (artCacheSurface != NULL && artCacheBoxW == artWidth && artCacheBoxH == artHeight &&
+				strcmp(artCacheFile, fileName) == 0) {
+			screenshot = artCacheSurface;
+			cached = 1;
+		} else {
+			screenshot = loadImage(fileName);
+			if(screenshot==NULL)
+				screenshot = loadImage(menuSections[currentSectionNumber].noArtPicture);
+		}
 	}
 
 	if (screenshot!=NULL) {
@@ -446,6 +488,10 @@ void displayImageOnMenuScreen(char *fileName) {
 				smoothing=1;
 			}
 		}
+		if (cached) {           // exact size computed when it was scaled
+			w = artCacheW;
+			h = artCacheH;
+		}
 		currentH = artY+h;
 		currentW = artX+w;
 //		smoothing=0;
@@ -465,10 +511,26 @@ void displayImageOnMenuScreen(char *fileName) {
 			heartY = SCREEN_HEIGHT/2;
 		}
 		if (showArt) {
-			if(newspaperMode) {
-				drawImage(screen, screenshot, artX+(artWidth/2)-w/2, artY, 0, 0, w, h, 0, smoothing);
-			} else {
-				drawImage(screen, screenshot, artX+(artWidth/2)-w/2, artY+(artHeight/2)-h/2, 0, 0, w, h, 0, smoothing);
+			if (!cached) {
+				// scale once and keep it for the next redraws of the same game
+				SDL_Surface *sized = scaleLikeDrawImage(screenshot, w, h, smoothing);
+				SDL_FreeSurface(screenshot);
+				if (artCacheSurface != NULL)
+					SDL_FreeSurface(artCacheSurface);
+				artCacheSurface = sized;
+				snprintf(artCacheFile, sizeof(artCacheFile), "%s", fileName);
+				artCacheW = w;
+				artCacheH = h;
+				artCacheBoxW = artWidth;
+				artCacheBoxH = artHeight;
+			}
+			if (artCacheSurface != NULL) {
+				SDL_Rect dest;
+				dest.x = newspaperMode ? artX+(artWidth/2)-w/2 : artX+(artWidth/2)-w/2;
+				dest.y = newspaperMode ? artY : artY+(artHeight/2)-h/2;
+				dest.w = artCacheSurface->w;
+				dest.h = artCacheSurface->h;
+				SDL_BlitSurface(artCacheSurface, NULL, screen, &dest);
 			}
 		}//proper rectangle
 		displayHeart(heartX, heartY);
@@ -863,12 +925,11 @@ void showCurrentGroup() {
 }
 
 void showRomPreferences() {
-	int textColor[3];
-	textColor[0]=253;
-	textColor[1]=35;
-	textColor[2]=39;
-	int valueColor[3] = {255,255,255};
-	int problematicGray[3] = {124,0,2};
+	int *textColor = menuColor(MENU_COLOR_TEXT);
+	int *valueColor = menuColor(MENU_COLOR_SELECTED_TEXT);
+	int *problematicGray = menuColor(MENU_COLOR_SELECTED_BAR);
+	int borderColor[3];
+	menuSeparatorColor(borderColor);
 	int textWidth;
 
 	char *emuName = malloc(strlen(CURRENT_SECTION.executables[CURRENT_SECTION.currentGameNode->data->preferences.emulator])+1);
@@ -885,13 +946,13 @@ void showRomPreferences() {
 	int height = calculateProportionalSizeOrDistance1(72);
 
 	//Main rectangle
-	drawRectangleToScreen(width+calculateProportionalSizeOrDistance1(4), height+calculateProportionalSizeOrDistance1(4), SCREEN_WIDTH/2-(width/2+calculateProportionalSizeOrDistance1(2)), SCREEN_HEIGHT/2-(height/2+calculateProportionalSizeOrDistance1(2)), (int[]) {50,0,0});
+	drawRectangleToScreen(width+calculateProportionalSizeOrDistance1(4), height+calculateProportionalSizeOrDistance1(4), SCREEN_WIDTH/2-(width/2+calculateProportionalSizeOrDistance1(2)), SCREEN_HEIGHT/2-(height/2+calculateProportionalSizeOrDistance1(2)), borderColor);
 
 	//Overlay
-	drawRectangleToScreen(width, height, SCREEN_WIDTH/2-width/2, SCREEN_HEIGHT/2-height/2, (int[]) {0,0,0});
+	drawRectangleToScreen(width, height, SCREEN_WIDTH/2-width/2, SCREEN_HEIGHT/2-height/2, menuColor(MENU_COLOR_BACKGROUND));
 
 	//Title Bar
-	drawRectangleToScreen(width, height/4, SCREEN_WIDTH/2-width/2, SCREEN_HEIGHT/2-height/2, (int[]){253,35,39});
+	drawRectangleToScreen(width, height/4, SCREEN_WIDTH/2-width/2, SCREEN_HEIGHT/2-height/2, menuColor(MENU_COLOR_HEADER_BG));
 
 	//Selection
 	if (chosenChoosingOption==0) {
@@ -1201,9 +1262,9 @@ void drawTimedShutDownScreen() {
 	}
 	snprintf(text1,30,"IN %d SECONDS",countDown);
 	snprintf(text2,30,"X TO CANCEL");
-	drawTextOnScreen(BIGFont, NULL, SCREEN_WIDTH/2, SCREEN_HEIGHT/4, text, (int[]){253,35,39}, VAlignMiddle | HAlignCenter, (int[]){0,0,0}, 0);
-	drawTextOnScreen(BIGFont, NULL, SCREEN_WIDTH/2, SCREEN_HEIGHT/2, text1, (int[]){253,35,39}, VAlignMiddle | HAlignCenter, (int[]){0,0,0}, 0);
-	drawTextOnScreen(BIGFont, NULL, SCREEN_WIDTH/2, SCREEN_HEIGHT-SCREEN_HEIGHT/4, text2, (int[]){253,35,39}, VAlignMiddle | HAlignCenter, (int[]){0,0,0}, 0);
+	drawTextOnScreen(BIGFont, NULL, SCREEN_WIDTH/2, SCREEN_HEIGHT/4, text, menuColor(MENU_COLOR_TEXT), VAlignMiddle | HAlignCenter, menuColor(MENU_COLOR_BACKGROUND), 0);
+	drawTextOnScreen(BIGFont, NULL, SCREEN_WIDTH/2, SCREEN_HEIGHT/2, text1, menuColor(MENU_COLOR_TEXT), VAlignMiddle | HAlignCenter, menuColor(MENU_COLOR_BACKGROUND), 0);
+	drawTextOnScreen(BIGFont, NULL, SCREEN_WIDTH/2, SCREEN_HEIGHT-SCREEN_HEIGHT/4, text2, menuColor(MENU_COLOR_TEXT), VAlignMiddle | HAlignCenter, menuColor(MENU_COLOR_BACKGROUND), 0);
 }
 
 void drawShutDownScreen() {
@@ -1415,12 +1476,13 @@ void drawBatteryMeter() {
 }
 
 void drawSpecialScreen(char *title, char **options, char** values, char** hints, int interactive) {
-	int headerAndFooterBackground[3]={253,35,39};
-	int headerAndFooterText[3]={255,255,255};
-	int bodyText[3]= {253,35,39};
-	int bodyHighlightedText[3]= {255,255,255};
-	int bodyBackground[3]={0,0,0};
-	int problematicGray[3] = {124,0,2};
+	/* user colours (Screen settings > Menu colors), defaults = the original ones */
+	int *headerAndFooterBackground = menuColor(MENU_COLOR_HEADER_BG);
+	int *headerAndFooterText = menuColor(MENU_COLOR_HEADER_TEXT);
+	int *bodyText = menuColor(MENU_COLOR_TEXT);
+	int *bodyHighlightedText = menuColor(MENU_COLOR_SELECTED_TEXT);
+	int *bodyBackground = menuColor(MENU_COLOR_BACKGROUND);
+	int *problematicGray = menuColor(MENU_COLOR_SELECTED_BAR);
 
 	logMessage("INFO","drawSettingsScreen","Setting options and values");
 
@@ -1500,7 +1562,8 @@ void drawSpecialScreen(char *title, char **options, char** values, char** hints,
 		}
 		drawSettingsOptionOnScreen(options[i], nextLineText, bodyText);
 		drawSettingsOptionValueOnScreen(values[i], nextLineText, bodyHighlightedText);
-		int lineColor[] = { 50,0,0};
+		int lineColor[3];
+		menuSeparatorColor(lineColor);
 		logMessage("INFO","drawSettingsScreen","Drawing rect");
 		if (i<max)  {
 			drawRectangleToScreen(SCREEN_WIDTH, calculateProportionalSizeOrDistance1(1), 0, nextLine+calculateProportionalSizeOrDistance1(15), lineColor);
@@ -1623,6 +1686,19 @@ void setupScreenSettings() {
 	values[4]=malloc(100);
 	sprintf(values[4], "%d", gammaValue);
 	hints[4] = "CHANGE THE TEMP COLOR";
+
+	options[5]="Menu colors ";
+	hints[5] = "PRESS A TO CHANGE THE MENU COLORS";
+}
+
+void setupMenuColorsSettings() {
+	for (int i = 0; i < MENU_COLOR_COUNT; i++) {
+		options[i] = (char *)menuColorElementName(i);
+		values[i] = (char *)menuColorName(i);
+		hints[i] = "LEFT/RIGHT TO CHANGE THE COLOR";
+	}
+	options[MENU_COLOR_COUNT] = "Reset to default ";
+	hints[MENU_COLOR_COUNT] = "PRESS A TO RESTORE THE ORIGINAL COLORS";
 }
 #endif
 
@@ -1952,7 +2028,14 @@ searchIndexCapacity = 0;
 searchIndexMetaCount = 0;
 }
 
+/* set while buildSearchIndex() loads sections: their loadGameList() must not
+   wipe the half-built index (that made it get built twice) */
+static int searchIndexBuilding = 0;
+
 void searchInvalidateIndex() {
+        if (searchIndexBuilding) {
+                return;
+        }
         resetSearchIndexEntries();
         searchIndexReady = 0;
 }
@@ -2186,7 +2269,10 @@ for (int sectionIndex = 0; sectionIndex < menuSectionCounter; sectionIndex++) {
 recordSearchIndexSectionMeta(sectionIndex, count);
 progress++;
 drawSearchIndexProgress("Building search index", progress, sectionsWithGames);
-if (!ensureSectionInitialized(sectionIndex)) {
+searchIndexBuilding = 1;
+int sectionReady = ensureSectionInitialized(sectionIndex);
+searchIndexBuilding = 0;
+if (!sectionReady) {
 continue;
 }
 struct Node *current = menuSections[sectionIndex].head;
@@ -2911,6 +2997,12 @@ static void drawBrowsingState(struct Rom *rom) {
                                 case 2:
                                         displaySurface(surfaceNoWifi, wifiX, wifiY);
                                         break;
+                                case 3:
+                                        displaySurface(surfaceWifiDisconnected ? surfaceWifiDisconnected : surfaceWifiOn, wifiX, wifiY);
+                                        break;
+                                case 4:
+                                        displaySurface(surfaceWifiAp ? surfaceWifiAp : surfaceWifiOn, wifiX, wifiY);
+                                        break;
                                 default:
                                         displaySurface(surfaceWifiOff, wifiX, wifiY);
                                         break;
@@ -3296,6 +3388,9 @@ void updateScreen(struct Node *node) {
 	} else {
 		rom = node->data;
 	}
+#if defined MIYOOMINI
+	clockInvalidate();
+#endif
 	if (!itsStoppedBecauseOfAnError) {
                 switch(currentState) {
                         case BROWSING_GAME_LIST:
@@ -3336,6 +3431,11 @@ void updateScreen(struct Node *node) {
 				clearOptionsValuesAndHints();
 				setupScreenSettings();
 				drawSpecialScreen("SCREEN SETTINGS", options, values, hints, 1);
+				break;
+            case MENU_COLORS_SETTINGS:
+				clearOptionsValuesAndHints();
+				setupMenuColorsSettings();
+				drawSpecialScreen("MENU COLORS", options, values, hints, 1);
 				break;
 #endif
 			case CHOOSING_GROUP:
@@ -3417,6 +3517,12 @@ void updateScreen(struct Node *node) {
 								break;
 							case 2:
 								displaySurface(surfaceNoWifi, wifiX, wifiY);
+								break;
+							case 3:
+								displaySurface(surfaceWifiDisconnected ? surfaceWifiDisconnected : surfaceWifiOn, wifiX, wifiY);
+								break;
+							case 4:
+								displaySurface(surfaceWifiAp ? surfaceWifiAp : surfaceWifiOn, wifiX, wifiY);
 								break;
 							default:
 								displaySurface(surfaceWifiOff, wifiX, wifiY);
@@ -3507,6 +3613,12 @@ void updateScreen(struct Node *node) {
 							case 2:
 								displaySurface(surfaceNoWifi, wifiX, wifiY);
 								break;
+							case 3:
+								displaySurface(surfaceWifiDisconnected ? surfaceWifiDisconnected : surfaceWifiOn, wifiX, wifiY);
+								break;
+							case 4:
+								displaySurface(surfaceWifiAp ? surfaceWifiAp : surfaceWifiOn, wifiX, wifiY);
+								break;
 							default:
 								displaySurface(surfaceWifiOff, wifiX, wifiY);
 								break;
@@ -3520,6 +3632,13 @@ void updateScreen(struct Node *node) {
 				drawTimedShutDownScreen();
 				break;
 		}
+#if defined MIYOOMINI
+		// clock last, on top of everything drawn with the battery icon
+		if ((currentState==BROWSING_GAME_LIST && !fullscreenMode) ||
+				currentState==SELECTING_SECTION || currentState==CHOOSING_GROUP) {
+			drawClock();
+		}
+#endif
 	} else if (itsStoppedBecauseOfAnError) {
 		showErrorMessage(errorMessage);
 	}
@@ -3633,14 +3752,72 @@ void resetHideHeartTimer() {
 	hideHeartTimer=SDL_AddTimer(0.5 * 1e3, hideHeart, NULL);
 }
 
+#if defined MIYOOMINI
+/* Redraw as soon as the charger is plugged/unplugged (the battery timer only
+   runs once a minute). When unplugged, /tmp/batt still holds the value batmon
+   wrote while charging until batmon sees the unplug and rewrites it (measured
+   on V4: 1.3-3.1 s). So on unplug nothing is read: the shown icon is kept until
+   /tmp/batt changes, or 8 s at the latest (unplugged at 100 % the value may
+   not change). */
+static SDL_TimerID chargerTimer = NULL;
+static int lastCharger = -1;
+static int recalibrateIn = 0;
+static int battAtUnplug = -1;
+
+uint32_t chargerWatchCallBack() {
+	int c = readChargerConnected();
+	if (c >= 0) {
+		if (lastCharger != -1 && c != lastCharger) {
+			if (c) {
+				recalibrateIn = 0;
+				lastChargeLevel = getBatteryLevel();
+				refreshRequest = 1;
+			} else {
+				recalibrateIn = 8;
+				battAtUnplug = readBattFile();
+			}
+		}
+		lastCharger = c;
+	}
+	// wifi on: follow the link (connected / lost / ADHOC host) every second
+	if (lastWifiMode == 1 || lastWifiMode == 3 || lastWifiMode == 4) {
+		int w = readWifiLink();
+		if (w != lastWifiMode) {
+			lastWifiMode = w;
+			refreshRequest = 1;
+		}
+	}
+	if (recalibrateIn > 0) {
+		int b = readBattFile();
+		if (--recalibrateIn == 0 || (b >= 0 && b != battAtUnplug)) {
+			recalibrateIn = 0;
+			batteryRecalibrate();
+			lastChargeLevel = getBatteryLevel();
+			refreshRequest = 1;
+		}
+	}
+	return 1000;
+}
+#endif
+
 void clearBatteryTimer() {
         if (batteryTimer != NULL) {
                 SDL_RemoveTimer(batteryTimer);
         }
         batteryTimer = NULL;
+#if defined MIYOOMINI
+        if (chargerTimer != NULL) {
+                SDL_RemoveTimer(chargerTimer);
+        }
+        chargerTimer = NULL;
+#endif
 }
 
 uint32_t batteryCallBack() {
+#if defined MIYOOMINI
+	if (recalibrateIn > 0)      // just unplugged: wait for batmon's real value
+		return 60000;
+#endif
 	lastChargeLevel = getBatteryLevel();
 	refreshRequest=1;
 	return 60000;
@@ -3649,6 +3826,10 @@ uint32_t batteryCallBack() {
 
 void startBatteryTimer() {
 	batteryTimer=SDL_AddTimer(1 * 60e3, batteryCallBack, NULL);
+#if defined MIYOOMINI
+	lastCharger = readChargerConnected();
+	chargerTimer=SDL_AddTimer(1000, chargerWatchCallBack, NULL);
+#endif
 }
 
 void clearWifiTimer() {

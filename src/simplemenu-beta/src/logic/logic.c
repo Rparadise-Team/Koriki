@@ -448,7 +448,8 @@ void executeCommand(char *emulatorFolder, char *executable,	char *fileToBeExecut
 	SDL_Flip(screen);
 	}
 	freeResources();
-	system("/mnt/SDCARD/Koriki/bin/freemma > NUL");
+	system("/mnt/SDCARD/Koriki/bin/freemma > /dev/null");
+	closeInheritedFds();
 
 	if(consoleApp) {
 		execlp("./invoker.dge", "invoker.dge", emulatorFolder, exec,
@@ -457,6 +458,9 @@ void executeCommand(char *emulatorFolder, char *executable,	char *fileToBeExecut
 		execlp("./invoker.dge", "invoker.dge", emulatorFolder, exec,
 				fileToBeExecutedWithFullPath, NULL);
 	}
+	int execError = errno;
+	fprintf(stderr, "Cannot execute ./invoker.dge: %s\n", strerror(execError));
+	exit(1);
 
 }
 #else

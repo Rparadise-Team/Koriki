@@ -1,0 +1,147 @@
+ZEsarUX 13.0 (ZX Spectrum Next) para Koriki - Miyoo Mini
+=========================================================
+
+Emulador standalone del ZX Spectrum Next (maquina "TBBlue" de ZEsarUX), con la
+tarjeta SD del Next incluida (tbblue.mmc, NextZXOS 2.06, 64 MB). Arranca directo
+en NextZXOS. Fuente: /opt/codes/1.7/src/zesarux-koriki (rama git "koriki").
+
+Instalacion
+-----------
+Copiar a la raiz de la microSD:
+  App/zesarux/                          emulador (ver "Carpetas" abajo)
+  .simplemenu/launchers/zesarux_standalone
+  .simplemenu/apps/ZX_Next.fgl  (+ Imgs/ZX_Next.png)   entrada "ZX Spectrum Next" en Apps
+  Roms/ZXNEXT/                          carpeta para juegos (.nex .snx .tap .tzx .z80 .sna ...)
+
+Se abre desde Apps > "ZX Spectrum Next" (arranca NextZXOS), o con un juego.
+Tambien esta en la seccion ZX SPECTRUM (Roms/ZXS) como emulador alternativo a Fuse:
+en SimpleMenu se elige el emulador de la seccion o de cada juego. Los .zip y .7z
+los descomprime el lanzador en /tmp/rom.
+
+Carpetas de App/zesarux
+-----------------------
+  zesarux, launch.sh       emulador y lanzador (y zesaruxrc.koriki, la config inicial)
+  bin/                     programas que usa ZEsarUX: gunzip y tar (busybox), unrar y
+                           sox (version minima propia: solo convierte .wav de cintas).
+                           launch.sh los pone en el PATH y en home/.zesaruxrc
+  lib/                     librerias de unrar (solo las usa unrar)
+  roms/                    ROMs de todas las maquinas (+ alternate_roms/)
+  data/                    tarjeta SD del Next (tbblue.mmc) y teclados en pantalla
+  docs/                    README, licencias
+  home/                    lo crea launch.sh: .zesaruxrc, quicksave/, log.txt
+Los juegos van en Roms/ZXNEXT o Roms/ZXS (Smart load abre la primera que exista).
+
+Maquina segun el archivo
+------------------------
+  sin archivo, .nex .snx   ZX Spectrum Next (NextZXOS)
+  .tap .tzx y demas        Spectrum 48K; 128K si el nombre del archivo lleva "128"
+                           (estilo TOSEC). Muchos juegos de 16K/48K fallan en el
+                           BASIC del 128K, por eso el 48K es el normal.
+  .z80 .sna .szx           llevan dentro su modelo y ZEsarUX lo usa
+El Next se ve pixel a pixel (zoom 1); los Spectrum con zoom 2, la misma pantalla.
+
+Botones jugando: mando
+----------------------
+Jugando, la Miyoo es un mando para ZEsarUX ("Real joystick"): cada boton se puede
+cambiar a una direccion o disparo del joystick, a una accion del emulador o a una
+tecla del Spectrum. Por defecto:
+  Cruceta   joystick (Kempston en los Spectrum; en el Next el que pida el juego,
+            NextReg 5). En los menus de los juegos hay que elegir Kempston
+  A         disparo (Fire)
+  B         SPACE
+  X         cambia el numero que manda Y (1, 2 ... 9, espacio, 0); se ve en pantalla
+  Y         pulsa ese numero (empieza en 1). Sirve para los menus de los juegos:
+            p. ej. en 1942, Y = "1 Kempston", luego X X X e Y = "4 One player"
+  START     ENTER
+  L1        Smart load: cargar juego
+  R1        Quicksave: guardar instantanea en home/quicksave
+  L2        teclado en pantalla
+  R2        Top speed / avance rapido (pulsar otra vez para volver)
+  SELECT    nada (keymon lo usa con la cruceta para brillo/volumen); se puede asignar
+  MENU      menu de ZEsarUX (fijo, no se puede cambiar)
+
+Cambiar los botones: menu > Settings > Hardware > Real joystick
+  Joystick to events   direcciones, Fire, Fire2..4, Enter, Smartload, Quicksave,
+                       Osdkeyboard, NumSelect, NumAction, JoySelect, TopSpeed...
+                       Se elige la accion y se pulsa el boton (MENU cancela)
+  Joystick to keys     un boton = una tecla del Spectrum
+  Set events&keys to default   vuelve a los botones de arriba
+En Settings > Hardware > Joystick se cambia el tipo (Kempston, Sinclair, Cursor...).
+Se guarda al salir en home/.zesaruxrc (lineas --joystickevent y --joystickkeybt).
+
+Botones en el menu de ZEsarUX
+-----------------------------
+  Cruceta   moverse        A / START  aceptar      B / MENU  volver / cerrar
+  X         TAB (cambiar de zona en ventanas)        Y  SPACE
+  L1 / R1   pagina arriba / abajo                    L2 teclado en pantalla
+  Salir del emulador: menu principal > "F10 Exit ZEsarUX" (desde la primera
+  opcion, ARRIBA salta a la ultima).
+
+El menu esta en ingles (como ZEsarUX por defecto; el idioma se cambia en
+Settings > General > Language) y todo cabe en la pantalla (letra de 16 px).
+
+Configuracion
+-------------
+Todo se cambia desde el menu de ZEsarUX y se guarda al salir en
+App/zesarux/home/.zesaruxrc (--saveconf-on-exit). Se crea desde zesaruxrc.koriki
+la primera vez y cuando una version nueva cambia esa plantilla (RCVERSION en
+launch.sh; la anterior queda en home/.zesaruxrc.old). Para volver a la
+configuracion inicial: borrar home/.zesaruxrc.
+
+CPU: launch.sh pone 1400 MHz. Se puede cambiar sin tocar el script creando
+App/zesarux/cpu.txt con el valor (p. ej. 1500).
+
+Pantalla
+--------
+La pantalla del Next con borde mide 704x608 (resolucion doble). Jugando se
+muestra el centro 640x480 pixel a pixel, sin escalar: la pantalla de 256x192
+y 32/24 pixeles de borde por lado. Con el menu abierto se ve la esquina superior
+izquierda, donde se dibujan las ventanas. En la Mini v4 / Flip launch.sh pone
+640x480 como openMSX y lo restaura al salir.
+
+Sonido
+------
+Driver "miao" propio: escribe directo en mi_ao a 44100 Hz, como DraStic (el lanzador
+para audioserver si audiofix esta activo y lo vuelve a arrancar al salir, como
+openMSX/drastic). KORIKI_AUDIO_RATE=32000 o 48000 en el entorno cambia la frecuencia.
+
+Rendimiento
+-----------
+CPU a 1600 MHz (el maximo de cpuclock; keymon la vuelve a poner al despertar).
+Medido en la Miyoo Mini Plus jugando a Night Knight (Next a 7 MHz, usa el copper):
+  1600 MHz   50 frames emulados/s (velocidad real), 31-43 fps de imagen
+  1400 MHz   50 frames emulados/s, 17-24 fps de imagen (cpu.txt con 1400 para ahorrar)
+  Antes de estos cambios: 22 frames/s (45 % de velocidad, sonido con cortes y ruido)
+Otros: Spectrum 48K/128K 50 fps con CPU de sobra; NextZXOS 50 fps.
+El turbo del Next esta limitado a 7 MHz (--denyturbotbblueeverywhere,
+--tbblue-max-turbo-everywhere 2 en home/.zesaruxrc). Antes era 3,5 MHz, pero hay
+juegos que a 3,5 MHz se cuelgan (Night Knight: pantalla negra al elegir "Start
+new"). Los que piden 14 o 28 MHz van mas lentos de lo normal. El limite se cambia
+en el menu de ZEsarUX (Settings > Hardware > CPU, con "Advanced menu items"
+activado en Settings) o en esas dos lineas.
+
+Autoframeskip (Settings > Display, activado): si un frame acaba tarde, el siguiente
+se emula sin dibujarlo (maximo 2 seguidos; KORIKI_FRAMESKIP_MAX lo cambia), asi el
+juego y el sonido van siempre a velocidad real y solo baja la imagen. Solo se
+muestran frames dibujados enteros, y en los saltados se siguen calculando las
+colisiones de sprites del Next. launch.sh quita una vez el --disable-autoframeskip
+que hubiera en home/.zesaruxrc.
+
+Optimizaciones del Next (misma imagen pixel a pixel, comprobado frame a frame):
+  - copper: un WAIT que no se cumple ya no se vuelve a comprobar 30 veces por
+    instruccion del Z80 (era el 62 % del tiempo jugando)
+  - composicion de capas sin llamadas por puntero a funcion en cada pixel
+
+Diagnostico (por serie)
+-----------------------
+  ZESARUX_VERBOSE=2 ./launch.sh                 mas detalle en home/log.txt
+  KORIKI_FPS_LOG=/tmp/fps.txt ./launch.sh       cada 2 s: segundos, frames
+        mostrados/s, frames emulados/s, %CPU del proceso, cortes de audio, descartes
+  KORIKI_PCPROF=/tmp/pc.txt ./launch.sh         perfil por muestreo (direcciones del
+        programa cada 10 ms de CPU, al salir); se resuelven con nm/addr2line
+
+keymon
+------
+Koriki/bin/sp/keymon (en test/, fuente /opt/codes/1.7/src/keymon) reconoce
+"zesarux": al despertar de la suspension vuelve a poner la CPU de launch.sh
+(App/zesarux/cpu.txt, o 1600 MHz si no existe).

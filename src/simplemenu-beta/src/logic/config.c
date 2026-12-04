@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <errno.h>
+#include <limits.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -121,30 +123,6 @@ void checkIfDefault() {
 	logMessage("INFO","checkIfDefault","Default state checked");
 }
 
-int isLaunchAtBoot(char *romName) {
-	FILE * fp;
-	char * line = NULL;
-	size_t len = 0;
-	char pathToAutostartFilePlusFileName[300];
-	snprintf(pathToAutostartFilePlusFileName,sizeof(pathToAutostartFilePlusFileName),"%s/.simplemenu/rom_preferences/autostart.rom",home);
-
-	fp = fopen(pathToAutostartFilePlusFileName, "r");
-	if (fp==NULL) {
-		return 0;
-	}
-	int i = getline(&line, &len, fp);
-	if (i==-1) {
-		logMessage("ERROR", "isLaunchAtBoot", "Error reading line");
-	}
-	line[strlen(line)-1] = '\0';
-	if (!strcmp(line,romName)) {
-		fclose(fp);
-		return 1;
-	}
-	fclose(fp);
-	return 0;
-}
-
 int wasRunningFlag() {
 	FILE * fp;
 	char pathToRunningFlagFilePlusFileName[300];
@@ -189,43 +167,82 @@ void setLaunchAtBoot(struct Rom *rom) {
 	}
 }
 
+static int parseIntField(const char *field, int *value) {
+	if (field == NULL)
+		return 0;
+
+	char *end;
+	errno = 0;
+	long parsed = strtol(field, &end, 10);
+	if (end == field || *end != '\0' || errno == ERANGE ||
+	    parsed < INT_MIN || parsed > INT_MAX)
+		return 0;
+
+	*value = (int)parsed;
+	return 1;
+}
+
 struct AutostartRom *getLaunchAtBoot() {
-	FILE *fp;
-	char *line = NULL;
-	size_t len = 0;
-	char pathToAutostartFilePlusFileName[300];
-	snprintf(pathToAutostartFilePlusFileName,sizeof(pathToAutostartFilePlusFileName),"%s/.simplemenu/rom_preferences/autostart.rom",home);
-	fp = fopen(pathToAutostartFilePlusFileName, "r");
-	if (fp==NULL) {
+	char path[300];
+	snprintf(path, sizeof(path), "%s/.simplemenu/rom_preferences/autostart.rom", home);
+	FILE *fp = fopen(path, "r");
+	if (fp == NULL)
 		return NULL;
+
+	char *fields[6] = {NULL};
+	struct AutostartRom *autostart = NULL;
+	for (int i = 0; i < 6; i++) {
+		size_t capacity = 0;
+		if (getline(&fields[i], &capacity, fp) < 0)
+			goto done;
+		fields[i][strcspn(fields[i], "\r\n")] = '\0';
+		if (i != 2 && fields[i][0] == '\0')
+			goto done;
 	}
-	struct Rom *rom = malloc(sizeof(struct Rom));
-	int i = getline(&line, &len, fp);
-	rom->name=strdup(line);
 
-	i = getline(&line, &len, fp);
-	rom->directory=strdup(line);
+	int consoleApp;
+	if (!parseIntField(fields[3], &consoleApp))
+		goto done;
 
-	i = getline(&line, &len, fp);
-	rom->alias=strdup(line);
-
-	i = getline(&line, &len, fp);
-	rom->isConsoleApp=atoifgl(line);
-
-	loadRomPreferences(rom);
-	struct AutostartRom *autostartRom = malloc(sizeof(struct AutostartRom));
-	autostartRom->rom = rom;
-
-	i = getline(&line, &len, fp);
-	autostartRom->emulatorDir = strdup(line);
-
-	i = getline(&line, &len, fp);
-	if (i==-1) {
-		logMessage("ERROR", "getLaunchAtBoot", "Error reading line");
+	struct Rom *rom = calloc(1, sizeof(*rom));
+	autostart = malloc(sizeof(*autostart));
+	if (rom == NULL || autostart == NULL) {
+		free(rom);
+		free(autostart);
+		autostart = NULL;
+		goto done;
 	}
-	autostartRom->emulator = strdup(line);
+
+	rom->name = fields[0];
+	rom->directory = fields[1];
+	rom->alias = fields[2];
+	rom->isConsoleApp = consoleApp;
+	autostart->rom = rom;
+	autostart->emulatorDir = fields[4];
+	autostart->emulator = fields[5];
+	fields[0] = fields[1] = fields[2] = fields[4] = fields[5] = NULL;
+
+done:
 	fclose(fp);
-	return autostartRom;
+	for (int i = 0; i < 6; i++)
+		free(fields[i]);
+	return autostart;
+}
+
+int isLaunchAtBoot(char *romName) {
+	struct AutostartRom *autostart = getLaunchAtBoot();
+	if (autostart == NULL)
+		return 0;
+
+	int matches = strcmp(autostart->rom->name, romName) == 0;
+	free(autostart->rom->name);
+	free(autostart->rom->directory);
+	free(autostart->rom->alias);
+	free(autostart->rom);
+	free(autostart->emulatorDir);
+	free(autostart->emulator);
+	free(autostart);
+	return matches;
 }
 
 uint32_t hex2int(char *hex) {
@@ -522,10 +539,16 @@ void loadTheme(char *theme) {
 			surfaceWifiOff = IMG_Load(wifioff);
 			surfaceWifiOn = IMG_Load(wifion);
 			surfaceNoWifi = IMG_Load(nowifi);
+			// wifi on but not connected: grey, semi-transparent; ADHOC host: tinted
+			surfaceWifiDisconnected = createIconVariant(surfaceWifiOn, 1, 40, -1, 0, 0);
+			surfaceWifiAp = createIconVariant(surfaceWifiOn, 0, 100, 80, 200, 255);
 		}
 
 		setThemeResourceValueInSection (themeConfig, "GENERAL", "game_count_font", gameCountFont);
 
+#if defined MIYOOMINI
+		clockThemeChanged(themeConfig);
+#endif
 		value = ini_get(themeConfig, "GENERAL", "display_game_count");
 		displayGameCount=0;
 		if (value!=NULL && atoi(value)==1) {
@@ -706,68 +729,87 @@ void createThemesInHomeIfTheyDontExist() {
 }
 
 
+#define ROM_PREFERENCES_PATH_SIZE 800
+
+static int buildRomPreferencesPath(char *path, const char *section, struct Rom *rom) {
+	char *name = getNameWithoutPath(rom->name);
+	if (name == NULL)
+		return 0;
+
+	int length = snprintf(path, ROM_PREFERENCES_PATH_SIZE,
+	                      "%s/.simplemenu/rom_preferences/%s/%s", home, section, name);
+	free(name);
+	return length >= 0 && length < ROM_PREFERENCES_PATH_SIZE;
+}
+
 void saveRomPreferences(struct Rom *rom) {
-	FILE * fp;
-	char pathToPreferencesFilePlusFileName[300];
-	snprintf(pathToPreferencesFilePlusFileName,sizeof(pathToPreferencesFilePlusFileName),"%s/.simplemenu/rom_preferences/%s/%s", home, CURRENT_SECTION.sectionName, getNameWithoutPath(rom->name));
-	fp = fopen(pathToPreferencesFilePlusFileName, "w");
-	fprintf(fp,"%d;", rom->preferences.emulatorDir);
-	fprintf(fp,"%d;", rom->preferences.emulator);
-	#if defined MIYOOMINI
-	#else
-	fprintf(fp,"%d", rom->preferences.frequency);
+	char path[ROM_PREFERENCES_PATH_SIZE];
+	if (!buildRomPreferencesPath(path, CURRENT_SECTION.sectionName, rom))
+		return;
+
+	FILE *fp = fopen(path, "w");
+	if (fp == NULL) {
+		logMessage("ERROR", "saveRomPreferences", "Unable to open preferences");
+		return;
+	}
+	fprintf(fp, "%d;", rom->preferences.emulatorDir);
+	fprintf(fp, "%d;", rom->preferences.emulator);
+	#if !defined MIYOOMINI
+	fprintf(fp, "%d", rom->preferences.frequency);
 	#endif
 	fclose(fp);
 }
 
 void loadRomPreferences(struct Rom *rom) {
+	char path[ROM_PREFERENCES_PATH_SIZE];
+	const char *section = CURRENT_SECTION.sectionName;
 
-	FILE * fp;
-	char * line = NULL;
-	size_t len = 0;
-	char pathToPreferencesFilePlusFileName[800];
-	char pathToPreferencesFiles[800];
-	if (currentSectionNumber!=favoritesSectionNumber) {
-		snprintf(pathToPreferencesFilePlusFileName,sizeof(pathToPreferencesFilePlusFileName),"%s/.simplemenu/rom_preferences/%s/%s",home, CURRENT_SECTION.sectionName, getNameWithoutPath(rom->name));
-		snprintf(pathToPreferencesFiles,sizeof(pathToPreferencesFiles),"%s/.simplemenu/rom_preferences/%s", home, CURRENT_SECTION.sectionName);
-		mkdir(pathToPreferencesFiles,0700);
+	rom->preferences.emulatorDir = 0;
+	rom->preferences.emulator = 0;
+	#if !defined MIYOOMINI
+	rom->preferences.frequency = OC_NO;
+	#endif
+
+	if (currentSectionNumber != favoritesSectionNumber) {
+		char directory[ROM_PREFERENCES_PATH_SIZE];
+		int length = snprintf(directory, sizeof(directory),
+		                      "%s/.simplemenu/rom_preferences/%s", home, section);
+		if (length >= 0 && (size_t)length < sizeof(directory))
+			mkdir(directory, 0700);
 	} else {
-		snprintf(pathToPreferencesFilePlusFileName,sizeof(pathToPreferencesFilePlusFileName),"%s/.simplemenu/rom_preferences/%s/%s",home, favorites[CURRENT_GAME_NUMBER].section, getNameWithoutPath(rom->name));
-		snprintf(pathToPreferencesFiles,sizeof(pathToPreferencesFiles),"%s/.simplemenu/rom_preferences/%s", home, favorites[CURRENT_GAME_NUMBER].section);
+		section = favorites[CURRENT_GAME_NUMBER].section;
 	}
 
-	rom->preferences.emulatorDir=0;
-	rom->preferences.emulator=0;
-	#if defined MIYOOMINI
-	#else
-	rom->preferences.frequency=OC_NO;
-	#endif
-
-	fp = fopen(pathToPreferencesFilePlusFileName, "r");
-
-	if (fp==NULL) {
+	if (!buildRomPreferencesPath(path, section, rom))
 		return;
+	FILE *fp = fopen(path, "r");
+	if (fp == NULL)
+		return;
+
+	char *line = NULL;
+	size_t capacity = 0;
+	if (getline(&line, &capacity, fp) >= 0) {
+		line[strcspn(line, "\r\n")] = '\0';
+		char *fields = line;
+		char *directory = strsep(&fields, ";");
+		char *executable = strsep(&fields, ";");
+		int dirIndex, execIndex;
+		if (parseIntField(directory, &dirIndex) && parseIntField(executable, &execIndex) &&
+		    dirIndex >= 0 && dirIndex < (int)(sizeof(CURRENT_SECTION.emulatorDirectories) / sizeof(CURRENT_SECTION.emulatorDirectories[0])) &&
+		    execIndex >= 0 && execIndex < (int)(sizeof(CURRENT_SECTION.executables) / sizeof(CURRENT_SECTION.executables[0])) &&
+		    CURRENT_SECTION.emulatorDirectories[dirIndex] != NULL &&
+		    CURRENT_SECTION.emulatorDirectories[dirIndex][0] != '\0' &&
+		    CURRENT_SECTION.executables[execIndex] != NULL &&
+		    CURRENT_SECTION.executables[execIndex][0] != '\0') {
+			rom->preferences.emulatorDir = dirIndex;
+			rom->preferences.emulator = execIndex;
+			#if !defined MIYOOMINI
+			parseIntField(strsep(&fields, ";"), &rom->preferences.frequency);
+			#endif
+		}
 	}
-	char *configurations[4];
-	char *ptr;
-	int getLineResult = getline(&line, &len, fp);
-	if (getLineResult==-1) {
-		logMessage("ERROR", "loadRomPreferences", "Error reading line");
-	}
-	ptr = strtok(line, ";");
-	int i=0;
-	while(ptr != NULL) {
-		configurations[i]=ptr;
-		ptr = strtok(NULL, ";");
-		i++;
-	}
-	rom->preferences.emulatorDir=atoifgl(configurations[0]);
-	rom->preferences.emulator=atoifgl(configurations[1]);
-	#if defined MIYOOMINI
-	#else
-	rom->preferences.frequency = atoifgl(configurations[2]);
-	#endif
-    fclose(fp);
+	free(line);
+	fclose(fp);
 }
 
 void saveFavorites() {
@@ -824,33 +866,42 @@ void loadFavorites() {
 		generateError("FAVORITES FILE NOT FOUND",1);
 		return;
 	}
-	char *configurations[10];
-	char *ptr;
-	favoritesSize=0;
-	while ((read = getline(&line, &len, fp)) != -1) {
-		ptr = strtok(line, ";");
-		int i=0;
-		while(ptr != NULL) {
-			configurations[i]=ptr;
-			ptr = strtok(NULL, ";");
-			i++;
-		}
-		strcpy(favorites[favoritesSize].section,configurations[0]);
-		strcpy(favorites[favoritesSize].sectionAlias,configurations[1]);
-		strcpy(favorites[favoritesSize].name,configurations[2]);
-		strcpy(favorites[favoritesSize].alias,configurations[3]);
-		strcpy(favorites[favoritesSize].emulatorFolder,configurations[4]);
-		strcpy(favorites[favoritesSize].executable,configurations[5]);
-		favorites[favoritesSize].isConsoleApp = atoi(configurations[6]);
-		strcpy(favorites[favoritesSize].filesDirectory,configurations[7]);
+	favoritesSize = 0;
+	while (favoritesSize < (int)(sizeof(favorites) / sizeof(favorites[0])) &&
+	       (read = getline(&line, &len, fp)) != -1) {
+		line[strcspn(line, "\r\n")] = '\0';
+		char *rest = line;
+		char *fields[8];
+		for (int i = 0; i < 8; i++)
+			fields[i] = strsep(&rest, ";");
+
+		struct Favorite *favorite = &favorites[favoritesSize];
+		if (fields[7] == NULL || fields[7][0] == '\0' ||
+		    !parseIntField(fields[6], &favorite->isConsoleApp))
+			continue;
 		#if defined MIYOOMINI
+		if (rest != NULL && *rest != '\0')
+			continue;
 		#else
-		favorites[favoritesSize].frequency = atoi(configurations[8]);
+		if (!parseIntField(rest, &favorite->frequency))
+			continue;
 		#endif
-		int len = strlen(favorites[favoritesSize].filesDirectory);
-		if (favorites[favoritesSize].filesDirectory[len-1]=='\n') {
-			favorites[favoritesSize].filesDirectory[len-1]='\0';
-		}
+		if (strlen(fields[0]) >= sizeof(favorite->section) ||
+		    strlen(fields[1]) >= sizeof(favorite->sectionAlias) ||
+		    strlen(fields[2]) >= sizeof(favorite->name) ||
+		    strlen(fields[3]) >= sizeof(favorite->alias) ||
+		    strlen(fields[4]) >= sizeof(favorite->emulatorFolder) ||
+		    strlen(fields[5]) >= sizeof(favorite->executable) ||
+		    strlen(fields[7]) >= sizeof(favorite->filesDirectory))
+			continue;
+
+		strcpy(favorite->section, fields[0]);
+		strcpy(favorite->sectionAlias, fields[1]);
+		strcpy(favorite->name, fields[2]);
+		strcpy(favorite->alias, fields[3]);
+		strcpy(favorite->emulatorFolder, fields[4]);
+		strcpy(favorite->executable, fields[5]);
+		strcpy(favorite->filesDirectory, fields[7]);
 		favoritesSize++;
 	}
 	fclose(fp);
@@ -1365,8 +1416,14 @@ int loadSections(char *file) {
 		surfaceWifiOff = IMG_Load(wifioff);
 		surfaceWifiOn = IMG_Load(wifion);
 		surfaceNoWifi = IMG_Load(nowifi);
+			// wifi on but not connected: grey, semi-transparent; ADHOC host: tinted
+			surfaceWifiDisconnected = createIconVariant(surfaceWifiOn, 1, 40, -1, 0, 0);
+			surfaceWifiAp = createIconVariant(surfaceWifiOn, 0, 100, 80, 200, 255);
 	}
 
+#if defined MIYOOMINI
+	clockThemeChanged(themeConfig);
+#endif
 	value = ini_get(themeConfig, "GENERAL", "display_game_count");
 	displayGameCount=0;
 	if (value!=NULL && atoi(value)==1) {
@@ -1589,10 +1646,13 @@ void loadLastState() {
 	while ((read = getline(&line, &len, fp)) != -1) {
 		ptr = strtok(line, ";");
 		int i=0;
-		while(ptr != NULL) {
+		while(ptr != NULL && i < 7) {
 			configurations[i]=ptr;
 			ptr = strtok(NULL, ";");
 			i++;
+		}
+		if (i == 0) {	// empty line
+			continue;
 		}
 		if (savedVersion==-1) {
 			savedVersion=atoifgl(configurations[0]);
@@ -1630,11 +1690,19 @@ void loadLastState() {
 			sharpnessValueRead=atoifgl(configurations[0]);
 		#endif
 		} else {
+			// section line: skip it if it is short or out of range (a group or
+			// section that no longer exists), instead of writing out of bounds
+			if (i < 6) {
+				continue;
+			}
 			if(atoifgl(configurations[1])==0) {
 				groupCounter++;
 			}
 			int isActive =atoifgl(configurations[0]);
 			int sectionNumber =atoifgl(configurations[1]);
+			if (groupCounter < 0 || groupCounter >= 100 || sectionNumber < 0 || sectionNumber >= 100) {
+				continue;
+			}
 			int page = atoifgl(configurations[2]);
 			int game = atoifgl(configurations[3]);
 			int realCurrentGameNumber = atoifgl(configurations[4]);
@@ -1652,6 +1720,17 @@ void loadLastState() {
 			}
 			menuSections[sectionNumber].alphabeticalPaging=0;
 		}
+	}
+	if (itemsRead==-1 || startInSection<0 || startInGroup<0 || themeRead<0 ||
+			(startInPictureMode!=0 && startInPictureMode!=1)) {
+		// truncated or broken file: keep the defaults and rewrite it
+		logMessage("WARN","loadLastState","Broken last_state.sav, using defaults");
+		fclose(fp);
+		if (line) {
+			free(line);
+		}
+		saveLastState();
+		return;
 	}
 	stripGames=stripGamesConfig;
 	fullscreenMode=startInPictureMode;

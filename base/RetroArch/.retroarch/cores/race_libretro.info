@@ -3,16 +3,16 @@ display_name = "SNK - Neo Geo Pocket / Color (RACE)"
 authors = "Judge_|Flavor|Akop Karapetyan|theelf|frangarcj|negativeExponent"
 supported_extensions = "ngp|ngc|ngpc|npc"
 corename = "RACE"
+categories = "Emulator"
+license = "GPLv3"
+permissions = ""
+display_version = "v2.16 (dual link)"
 
 # Hardware Information
 manufacturer = "SNK"
-categories = "Emulator"
 systemname = "Neo Geo Pocket (Color)"
 systemid = "neo_geo_pocket"
 database = "SNK - Neo Geo Pocket|SNK - Neo Geo Pocket Color"
-license = "GPLv2"
-permissions = ""
-display_version = "v2.16"
 
 # Libretro Features
 supports_no_game = "false"
@@ -29,4 +29,6 @@ needs_fullpath = "true"
 disk_control = "false"
 is_experimental = "false"
 
-description = "A libretro core of the RACE emulator for NeoGeo Pocket Color, which was modified by theelf to run on the Playstation Portable. As such, it is very performance focused and is a good option for devices that cannot run the Beetle-NGP core at full speed."
+notes = "Netplay Link Cable: both consoles need the same game, the same settings and the Real-Time Clock on Deterministic.|License: GPLv2+ core with the GPLv3 dual link session (from Gearsystem): GPLv3 as a whole."
+
+description = "A libretro core of the RACE emulator for NeoGeo Pocket Color, which was modified by theelf to run on the Playstation Portable. As such, it is very performance focused and is a good option for devices that cannot run the Beetle-NGP core at full speed. Netplay plugs the link cable: each console runs both Neo Geo Pockets (its own and a copy of the other one), only the buttons travel over the network, and each player keeps their own save (core option Netplay Link Cable)."

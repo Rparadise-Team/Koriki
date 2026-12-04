@@ -52,7 +52,7 @@ int calculateProportionalSizeOrDistance1(int number) {
 
 int drawTextOnScreenMaxWidth(TTF_Font *font, TTF_Font *outline, int x, int y, char *buf, int txtColor[], int align, int backgroundColor[], int shaded, int textWidth) {
 	SDL_Surface *msg;
-	SDL_Surface *msg1 = malloc(sizeof(msg));
+	SDL_Surface *msg1 = NULL;
 	char *bufCopy=malloc(strlen(buf)+1);
 	strcpy(bufCopy,buf);
 
@@ -126,7 +126,7 @@ int drawTextOnScreenMaxWidth(TTF_Font *font, TTF_Font *outline, int x, int y, ch
 
 int drawTextOnScreen(TTF_Font *font, TTF_Font *outline, int x, int y, char *buf, int txtColor[], int align, int backgroundColor[], int shaded) {
 	SDL_Surface *msg;
-	SDL_Surface *msg1 = malloc(sizeof(msg));
+	SDL_Surface *msg1 = NULL;
 
 	int width;
 
@@ -416,6 +416,51 @@ void displaySurface(SDL_Surface *surface, int x, int y) {
 	rectangleDest.x = x;
 	rectangleDest.y = y;
 	SDL_BlitSurface(surface, NULL, screen, &rectangleDest);
+}
+
+/* Copy of a theme icon for an extra state (wifi not connected, ADHOC...):
+   grey=1 desaturates, alphaPct scales the opacity, tintR<0 keeps the colour,
+   otherwise the luminance is coloured with (tintR,tintG,tintB). Works with
+   palette/colorkey and RGBA PNGs. Returns NULL if src is NULL. */
+SDL_Surface *createIconVariant(SDL_Surface *src, int grey, int alphaPct, int tintR, int tintG, int tintB) {
+	if (src == NULL)
+		return NULL;
+	SDL_Surface *out = SDL_CreateRGBSurface(SDL_SWSURFACE | SDL_SRCALPHA, src->w, src->h, 32,
+			0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000);
+	if (out == NULL)
+		return NULL;
+	SDL_LockSurface(src);
+	SDL_LockSurface(out);
+	int bpp = src->format->BytesPerPixel;
+	for (int y = 0; y < src->h; y++) {
+		Uint8 *row = (Uint8 *)src->pixels + y * src->pitch;
+		Uint32 *dst = (Uint32 *)((Uint8 *)out->pixels + y * out->pitch);
+		for (int x = 0; x < src->w; x++) {
+			Uint8 *p = row + x * bpp;
+			Uint32 raw;
+			switch (bpp) {
+				case 1: raw = *p; break;
+				case 2: raw = *(Uint16 *)p; break;
+				case 3: raw = p[0] | (p[1] << 8) | (p[2] << 16); break;
+				default: raw = *(Uint32 *)p; break;
+			}
+			Uint8 r, g, b, a;
+			SDL_GetRGBA(raw, src->format, &r, &g, &b, &a);
+			if ((src->flags & SDL_SRCCOLORKEY) && raw == src->format->colorkey)
+				a = 0;
+			int lum = (r * 30 + g * 59 + b * 11) / 100;
+			if (tintR >= 0) {
+				r = lum * tintR / 255; g = lum * tintG / 255; b = lum * tintB / 255;
+			} else if (grey) {
+				r = g = b = lum;
+			}
+			a = a * alphaPct / 100;
+			dst[x] = SDL_MapRGBA(out->format, r, g, b, a);
+		}
+	}
+	SDL_UnlockSurface(out);
+	SDL_UnlockSurface(src);
+	return out;
 }
 
 int displayCenteredImageOnScreen(char *fileName, char *fallBackText, int scaleToFullScreen, int keepRatio) {

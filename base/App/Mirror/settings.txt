@@ -1,0 +1,4 @@
+fps=60
+quality=50
+audio=1
+fill=1

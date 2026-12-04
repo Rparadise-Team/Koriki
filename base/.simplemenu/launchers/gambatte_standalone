@@ -1,0 +1,171 @@
+#!/bin/sh
+
+setvolume () {
+    vol=$(/customer/app/jsonval vol)
+    volume=$((($vol*3)+40))
+    /customer/app/tinymix set 6 $volume
+}
+
+getvolume() {
+    vol=$(/customer/app/jsonval vol)
+    volume=$((($vol*3)-60))
+    echo $volume
+}
+
+setbrightness() {
+    bright=$(/customer/app/jsonval brightness)
+	
+	if [ ! -f /customer/app/axp_test ] && [ ! -f /tmp/new_res_available ]; then
+		SUBMODEL="MM"
+	fi
+	
+	if [ $bright == 0 ]; then
+		if [ "$SUBMODEL" == "MM" ]; then
+			brightness=$(($bright+6))
+		else
+			brightness=$(($bright+3))
+		fi
+	else
+		brightness=$(($bright*10))
+	fi
+	
+    echo $brightness > /sys/class/pwm/pwmchip0/pwm0/duty_cycle
+}
+
+set_snd_level() {
+    local target_vol="$1"
+    local current_vol
+    local start_time
+    local elapsed_time
+    start_time=$(/bin/date +%s)
+    while [ ! -e /proc/mi_modules/mi_ao/mi_ao0 ]; do
+        sleep 0.2
+        elapsed_time=$(( $(date +%s) - start_time ))
+        if [ "$elapsed_time" -ge 30 ]; then
+            echo "Timed out waiting for /proc/mi_modules/mi_ao/mi_ao0"
+            return 1
+        fi
+    done
+    start_time=$(date +%s)
+    while true; do
+        echo "set_ao_volume 0 ${target_vol}" > /proc/mi_modules/mi_ao/mi_ao0
+        echo "set_ao_volume 1 ${target_vol}" > /proc/mi_modules/mi_ao/mi_ao0
+        setbrightness &
+        current_vol=$(getvolume)
+        if [ "$current_vol" = "$target_vol" ]; then
+            echo "Volume set to ${current_vol}dB"
+            return 0
+        fi
+        elapsed_time=$(( $(date +%s) - start_time ))
+        if [ "$elapsed_time" -ge 30 ]; then
+            echo "Timed out trying to set volume"
+            return 1
+        fi
+        sleep 0.2
+    done
+}
+
+audiofix_on() {
+    runsvr=`/customer/app/jsonval audiofix`
+    if [ "$runsvr" != "1" ] ; then
+        echo "Enabled audiofix"
+        touch /tmp/audioserver_on
+        /mnt/SDCARD/Koriki/bin/audioserver &
+        if [ -f /mnt/SDCARD/Koriki/lib/libpadsp.so ]; then
+            export LD_PRELOAD=/mnt/SDCARD/Koriki/lib/libpadsp.so
+        fi
+    fi
+}
+
+audiofix_off() {
+    runsvr=`/customer/app/jsonval audiofix`
+    if [ "$runsvr" != "1" ] ; then
+        FILE=/customer/app/axp_test
+        echo "Disabled audiofix"
+        if [ -f /mnt/SDCARD/Koriki/lib/libpadsp.so ]; then
+            unset LD_PRELOAD
+        fi
+        if [ -f "$FILE" ]; then
+            killall audioserver
+            killall audioserver.plu
+            FILE2=/tmp/audioserver_on
+            if [ -f "$FILE2" ]; then
+                rm /tmp/audioserver_on
+                /mnt/SDCARD/Koriki/bin/freemma
+            fi
+        else
+            killall audioserver
+            killall audioserver.min
+            FILE2=/tmp/audioserver_on
+            if [ -f "$FILE2" ]; then
+                rm /tmp/audioserver_on
+                /mnt/SDCARD/Koriki/bin/freemma
+            fi
+        fi
+    fi
+}
+
+
+export SDL_AUDIODRIVER=dsp
+HOME=/mnt/SDCARD/App/gambatte
+export HOME
+cd $HOME
+
+volume=$(getvolume)
+setvolume &
+set_snd_level "${volume}" &
+
+audiofix_on
+sleep 1
+
+# optional boot ROMs for the Nintendo logo (Settings > Bios)
+mkdir -p ./.gambatte/bios
+for b in gb_bios.bin gbc_bios.bin; do [ -f ./.gambatte/bios/$b ] || cp /mnt/SDCARD/BIOS/$b ./.gambatte/bios/$b 2>/dev/null; done
+
+# configuration and states live in $HOME (this folder); the save (.srm, and
+# .rtc for games with a clock) is RetroArch's own file (same core, same
+# format), named after the content RetroArch is given (the .7z/.gz, not the
+# ROM inside)
+RA_SAVES=/mnt/SDCARD/Saves/RA_saves/Gambatte
+mkdir -p "$RA_SAVES"
+KORIKI_SAVE_BASE="$RA_SAVES/$(basename "${1%.*}")"
+export KORIKI_SAVE_BASE
+
+# .zip is read by Gambatte itself; .7z and .gz are extracted first (same as PicoDrive standalone)
+case "$1" in
+    *.7z|*.7Z) archive=7z ;;
+    *.gz|*.GZ) archive=gz ;;   # Gambatte reads .zip itself, not .gz
+    *) archive= ;;
+esac
+if [ -n "$archive" ]; then
+    temp_dir=/tmp/rom
+    rm -rf "$temp_dir"
+    mkdir "$temp_dir"
+    case "$archive" in
+        7z) 7zr x "$1" -o"$temp_dir" ;;
+        gz) name=${1##*/}; gunzip -c "$1" > "$temp_dir/${name%.*}" ;;
+    esac
+    file_to_run=$(find "$temp_dir" -type f \( -iname "*.gb" -o -iname "*.gbc" -o -iname "*.dmg" -o -iname "*.cgb" -o -iname "*.sgb" \) | head -n 1)
+    if [ -n "$file_to_run" ]; then
+        ./gambatte-plus "$file_to_run"
+    else
+        echo "No game found in the archive."
+    fi
+    rm -r "$temp_dir"
+else
+    ./gambatte-plus "$1"
+fi
+
+sync
+
+audiofix_off
+sleep 1
+
+echo "set stock cpuspeed"
+/mnt/SDCARD/Koriki/bin/cpuclock 1200
+sleep 2
+
+echo ondemand > /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+sync
+
+unset LD_PRELOAD

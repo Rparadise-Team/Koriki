@@ -1,12 +1,12 @@
 # Software Information
 display_name = "TIC-80"
 authors = "Nesbox|RobLoach"
-supported_extensions = "tic"
+supported_extensions = "tic|png"
 corename = "TIC-80"
 categories = "Game engine"
 license = "MIT"
 permissions = ""
-display_version = "0.80.0"
+display_version = "1.5.50-dev"
 
 # Hardware Information
 manufacturer = "TIC-80"

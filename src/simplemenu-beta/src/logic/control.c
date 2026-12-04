@@ -8,6 +8,7 @@
 #include <shake.h>
 #endif
 
+#include "../headers/menu_colors.h"
 #include "../headers/config.h"
 #include "../headers/definitions.h"
 #include "../headers/globals.h"
@@ -79,7 +80,7 @@ void scrollDown() {
 }
 
 void scrollToGame(int gameNumber) {
-	if (CURRENT_SECTION.gameCount < gameNumber) {
+	if (gameNumber < 0 || gameNumber >= CURRENT_SECTION.gameCount) {	// saved game no longer there
 		CURRENT_SECTION.currentGameInPage=0;
 		CURRENT_SECTION.currentPage=0;
 		CURRENT_SECTION.currentGameNode=CURRENT_SECTION.head;
@@ -816,13 +817,14 @@ void performAppearanceSettingsChoosingAction() {
 }
 
 #if defined MIYOOMINI
+#define MENU_COLORS_OPTION 5
 void performScreenSettingsChoosingAction() {
     LUMINATION_OPTION = 0;
     HUE_OPTION = 1;
     SATURATION_OPTION = 2;
     CONTRAST_OPTION = 3;
 	GAMMA_OPTION = 4;
-    NUM_SCREEN_OPTIONS = 5;
+    NUM_SCREEN_OPTIONS = 6;
     COLOR_MAX_VALUE = 20;
 	GAMMA_MAX_VALUE = 5;
 
@@ -936,9 +938,33 @@ void performScreenSettingsChoosingAction() {
 			}
 			saveConfiguration3(gammaValue);
 		}
+	} else if (keys[BTN_A] && chosenSetting==MENU_COLORS_OPTION) {
+		chosenSetting=0;
+		currentState=MENU_COLORS_SETTINGS;
 	} else if (keys[BTN_B]) {
 		chosenSetting=SCREEN_OPTION;
 		currentState=SYSTEM_SETTINGS;
+	}
+}
+
+/* Screen settings > Menu colors: UP/DOWN choose the element, LEFT/RIGHT go
+   through the palette (the screen is redrawn with it at once), A on "Reset to
+   default" restores the original colours. Every change is saved. */
+void performMenuColorsChoosingAction() {
+	int items = MENU_COLOR_COUNT + 1;	/* + reset */
+	if (keys[BTN_UP]) {
+		chosenSetting = (chosenSetting > 0) ? chosenSetting - 1 : items - 1;
+	} else if (keys[BTN_DOWN]) {
+		chosenSetting = (chosenSetting < items - 1) ? chosenSetting + 1 : 0;
+	} else if ((keys[BTN_LEFT] || keys[BTN_RIGHT]) && chosenSetting < MENU_COLOR_COUNT) {
+		cycleMenuColor(chosenSetting, keys[BTN_LEFT] ? -1 : 1);
+		saveMenuColors();
+	} else if (keys[BTN_A] && chosenSetting == MENU_COLOR_COUNT) {
+		resetMenuColors();
+		saveMenuColors();
+	} else if (keys[BTN_B]) {
+		chosenSetting = MENU_COLORS_OPTION;
+		currentState = SCREEN_SETTINGS;
 	}
 }
 #endif
@@ -1043,8 +1069,13 @@ void performSystemSettingsChoosingAction() {
 					system(command);
 					system(command2);
 				}
+				/* audioserver was just started in the background: wait (max 2 s)
+				   until it has created its FIFOs, so the music reopens through it
+				   (SDL "asrv" driver) instead of racing it for the device */
+				for (int i = 0; i < 40 && access("/tmp/audio_fifo_ioctl_res", F_OK) != 0; i++)
+					usleep(50000);
 				if (musicEnabled) {
-					startmusic();
+					startmusicRetry();
 				}
 				setBrightness(brightness);
 			} else if (Fix == 0) {
@@ -1054,23 +1085,27 @@ void performSystemSettingsChoosingAction() {
 				}
 				if (mmModel) {
 					char command [128];
-					char command2 [100];
 					snprintf(command, sizeof(command), "killall audioserver && killall audioserver.min && rm -f /tmp/audio* && sync");
-					snprintf(command2, sizeof(command2), "/mnt/SDCARD/Koriki/bin/freemma > NUL");
+					/* wait for audioserver to really exit (max 2 s) so startmusic() finds
+					   the audio device free, then release the MMA it may have left */
 					unsetenv("LD_PRELOAD");
 					system(command);
-					system(command2);
+					for (int i = 0; i < 40 && system("pidof audioserver.plu audioserver.min > /dev/null") == 0; i++)
+						usleep(50000);
+					system("/mnt/SDCARD/Koriki/bin/freemma > /dev/null");
 				} else {
 					char command [128];
-					char command2 [100];
 					snprintf(command, sizeof(command), "killall audioserver && killall audioserver.plu && rm -f /tmp/audio* && sync");
-					snprintf(command2, sizeof(command2), "/mnt/SDCARD/Koriki/bin/freemma > NUL");
+					/* wait for audioserver to really exit (max 2 s) so startmusic() finds
+					   the audio device free, then release the MMA it may have left */
 					unsetenv("LD_PRELOAD");
 					system(command);
-					system(command2);
+					for (int i = 0; i < 40 && system("pidof audioserver.plu audioserver.min > /dev/null") == 0; i++)
+						usleep(50000);
+					system("/mnt/SDCARD/Koriki/bin/freemma > /dev/null");
 				}
 				if (musicEnabled) {
-					startmusic();
+					startmusicRetry();
 				}
 				setBrightness(brightness);
 			}
@@ -1146,11 +1181,9 @@ void performSystemSettingsChoosingAction() {
 			saveConfiguration5(tapeValue);
 			
 			if (tapeValue == 2 || tapeValue == 3) {
-				system("sed -i 's/^savestate_auto_save.*/savestate_auto_save = \"true\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
-				system("sed -i 's/^savestate_auto_load.*/savestate_auto_load = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
+				system("sed -i -e 's/^savestate_auto_save.*/savestate_auto_save = \"true\"/' -e 's/^savestate_auto_load.*/savestate_auto_load = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
 			} else {
-				system("sed -i 's/^savestate_auto_save.*/savestate_auto_save = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
-				system("sed -i 's/^savestate_auto_load.*/savestate_auto_load = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
+				system("sed -i -e 's/^savestate_auto_save.*/savestate_auto_save = \"false\"/' -e 's/^savestate_auto_load.*/savestate_auto_load = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
 			}
 		}
 	} else if (chosenSetting==SCREEN_OPTION&&keys[BTN_A]) {

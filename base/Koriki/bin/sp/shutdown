@@ -81,8 +81,9 @@ if [ "$0" = "/tmp/_shutdown" ]; then
 	fi
 	
 	swapoff /mnt/SDCARD/cachefile
-	umount -r /mnt/SDCARD
-	umount /mnt/SDCARD
+	umount /mnt/SDCARD 2>/dev/null
+	umount -r /mnt/SDCARD 2>/dev/null
+	sync
 	
 	export TZ=UTC+0
 	hwclock -w
@@ -102,7 +103,12 @@ if [ "$0" = "/tmp/_shutdown" ]; then
 		/sbin/reboot
 	else
 		if [ ! -f "/customer/app/axp_test" ]; then
-			/sbin/reboot # no poweroff command on Miyoo Mini
+			# no poweroff command on Miyoo Mini
+			echo 85 > /sys/class/gpio/export 2>/dev/null
+			echo out > /sys/class/gpio/gpio85/direction
+			echo 0 > /sys/class/gpio/gpio85/value
+			sleep 1
+			exit 0
 		else
 			/sbin/poweroff
 		fi

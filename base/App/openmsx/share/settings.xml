@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<!DOCTYPE settings SYSTEM 'settings.dtd'>
+<settings>
+	<!--
+	Ajustes iniciales para Koriki. Solo se usan si no existe todavia
+	App/openmsx/home/share/settings.xml (el de cada usuario).
+
+	__filepool: donde buscar BIOS y software. Las cuatro primeras rutas son
+	las de openMSX; la ultima es la carpeta BIOS de la SD (la misma de
+	RetroArch). openMSX reconoce las BIOS por su SHA1, no por el nombre.
+	-->
+	<settings>
+		<!--
+		Rendimiento en la Miyoo: con scale_factor 1 openMSX dibuja a 320x240
+		(4 veces menos pixeles) y el hardware (MI_GFX, renderer "Miyoo Mini" de
+		SDL2) lo escala a toda la pantalla. Audio a 22050 Hz: la mitad de mezcla.
+		-->
+		<setting id="scale_factor">1</setting>
+		<setting id="frequency">22050</setting>
+		<!-- Remuestreo de audio barato: es el que openMSX usa por defecto en
+		     Dingux ("buen compromiso entre calidad y rendimiento") -->
+		<setting id="resampler">fast</setting>
+		<!-- Pantalla estirada: la imagen del MSX ocupa todo el ancho, sin bordes
+		     laterales (menu Video > Horizontal Stretch). Se ve igual en v1/Plus y v4. -->
+		<setting id="horizontal_stretch">256</setting>
+		<setting id="__filepool">{-path /mnt/SDCARD/App/openmsx/home/share/systemroms -types system_rom} {-path /mnt/SDCARD/App/openmsx/home/share/software -types {rom disk tape}} {-path /mnt/SDCARD/App/openmsx/share/systemroms -types system_rom} {-path /mnt/SDCARD/App/openmsx/share/software -types {rom disk tape}} {-path /mnt/SDCARD/BIOS -types system_rom}</setting>
+	</settings>
+</settings>

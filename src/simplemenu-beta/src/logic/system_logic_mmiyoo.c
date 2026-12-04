@@ -1,4 +1,5 @@
 #include <fcntl.h>
+#include <limits.h>
 #include <linux/soundcard.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,6 +8,15 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <stdint.h>
+#include <linux/i2c.h>
+#include <linux/i2c-dev.h>
+#include <linux/vt.h>
+#include <linux/kd.h>
+#include <dirent.h>
+#include <sys/socket.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <mi_ao.h>
 #include <mi_sys.h>
 #include <mi_common.h>
@@ -51,33 +61,21 @@ static int is_charging;
 //    ioctl(sar_fd, IOCTL_SAR_INIT, NULL);
 //}
 
+int readChargerConnected(void);
+
+/* Charger state. Before, on Plus/Flip it ran axp_test with popen on every
+   battery read: once all the game lists are in memory (search index) the fork
+   can fail, popen returns NULL and fgets(NULL) crashed SimpleMenu. Now the same
+   AXP register is read over I2C (V1/V4: GPIO59), no process; on a failed read
+   the last state is kept. */
 void checkCharging(void) {
-  int charging = 0;
   MMplus = access("/customer/app/axp_test", F_OK);
-  
-  if (MMplus == 0) {
-    char *cmd = "cd /customer/app/ ; ./axp_test";
-    int axp_response_size = 100;
-    char buf[axp_response_size];
-    int battery = 0;
-    int voltage = 0;
-
-    FILE *fp;
-    fp = popen(cmd, "r");
-      if (fgets(buf, axp_response_size, fp) != NULL)
-        sscanf(buf,  "{\"battery\":%d, \"voltage\":%d, \"charging\":%d}", &battery, &voltage, &charging);
-    pclose(fp);
-  } else {
-    FILE *file = fopen("/sys/devices/gpiochip0/gpio/gpio59/value", "r");
-    if (file!=NULL) {
-      fscanf(file, "%i", &charging);
-      fclose(file);
-    }
-  }
-
-  is_charging = charging;
-
+  int c = readChargerConnected();
+  if (c >= 0)
+    is_charging = c;
 }
+
+int readBattFile(void);
 
 static int checkADC(void) {
 	int old_is_charging = is_charging;
@@ -111,12 +109,12 @@ static int checkADC(void) {
             else if ((adcCfg.adc_value >= 480) && (adcCfg.adc_value < 512)) {
                 percBatTemp = (int)(adcCfg.adc_value * 0.51613 - 243.742);
             }  */
-        FILE *file = fopen("/tmp/batt", "r");
-        if (file!=NULL) {
-            fscanf(file, "%i", &percBatTemp);
-            fclose(file);
-        }
-        
+        // batmon's shared value; if it can not be read, keep the shown one
+        // (before, a failed read was taken as 0 %)
+        percBatTemp = readBattFile();
+        if (percBatTemp < 0)
+            return (firstLaunch == 1) ? 0 : percBat;
+
         if ((firstLaunch == 1) || (old_is_charging == 1)) {
             // Calibration needed at first launch or when the
             // user just unplugged his charger
@@ -165,122 +163,120 @@ void setCPU(uint32_t mhz) {
     currentCPU = mhz;
 }
 
-char* load_file(char const* path) {
-    char* buffer = 0;
-    long length = 0;
+static char *load_file(const char *path) {
+    FILE *file = fopen(path, "rb");
+    if (file == NULL)
+        return NULL;
 
-    FILE * f = fopen(path, "rb"); //was "rb"
-    if (f) {
-        fseek(f, 0, SEEK_END);
-        length = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        buffer = (char*) malloc((length+1)*sizeof(char));
-        if (buffer) {
-            fread(buffer, sizeof(char), length, f);
+    char *body = NULL;
+    if (fseek(file, 0, SEEK_END) == 0) {
+        long length = ftell(file);
+        if (length >= 0 && fseek(file, 0, SEEK_SET) == 0) {
+            body = malloc((size_t)length + 1);
+            if (body != NULL) {
+                if (fread(body, 1, (size_t)length, file) != (size_t)length ||
+                    fgetc(file) != EOF || ferror(file) ||
+                    memchr(body, '\0', (size_t)length) != NULL) {
+                    free(body);
+                    body = NULL;
+                } else {
+                    body[length] = '\0';
+                }
+            }
         }
-        fclose(f);
     }
-    buffer[length] = '\0';
-
-    return buffer;
-}
-
-int getCurrentSystemValue(char const *key) {
-    cJSON* request_json = NULL;
-    cJSON* item = NULL;
-    int result = 0;
-
-    const char *settings_file = getenv("SETTINGS_FILE");
-	if (settings_file == NULL) {
-		FILE* pipe = popen("dmesg | fgrep '[FSP] Flash is detected (0x1100, 0x68, 0x40, 0x18) ver1.1'", "r");
-		if (!pipe) {
-			FILE* configv4 = fopen("/appconfigs/system.json.old", "r");
-			if (!configv4) {
-				settings_file = "/appconfigs/system.json";
-			} else {
-				settings_file = "/mnt/SDCARD/system.json";
-			}
-			
-			pclose(configv4);
-			
-		} else {
-			char buffer[64];
-			int flash_detected = 0;
-			
-			while (fgets(buffer, sizeof(buffer), pipe) != NULL) {
-				if (strstr(buffer, "[FSP] Flash is detected (0x1100, 0x68, 0x40, 0x18) ver1.1") != NULL) {
-					flash_detected = 1;
-					break;
-				}
-			}
-			
-			pclose(pipe);
-			
-			if (flash_detected) {
-				settings_file = "/mnt/SDCARD/system.json";
-			} else {
-				settings_file = "/appconfigs/system.json";
-			}
-		}
-	}
-
-    char* request_body = load_file(settings_file);
-    request_json = cJSON_Parse(request_body);
-    item = cJSON_GetObjectItem(request_json, key);
-    result = cJSON_GetNumberValue(item);
-    free(request_body);
-    return result;
-}
-
-void setSystemValue(char const *key, int value) {
-    cJSON* request_json = NULL;
-    cJSON* item = NULL;
-
-    const char *settings_file = getenv("SETTINGS_FILE");
-	if (settings_file == NULL) {
-		FILE* pipe = popen("dmesg | fgrep '[FSP] Flash is detected (0x1100, 0x68, 0x40, 0x18) ver1.1'", "r");
-		if (!pipe) {
-			FILE* configv4 = fopen("/appconfigs/system.json.old", "r");
-			if (!configv4) {
-				settings_file = "/appconfigs/system.json";
-			} else {
-				settings_file = "/mnt/SDCARD/system.json";
-			}
-			
-			pclose(configv4);
-			
-		} else {
-			char buffer[64];
-			int flash_detected = 0;
-			
-			while (fgets(buffer, sizeof(buffer), pipe) != NULL) {
-				if (strstr(buffer, "[FSP] Flash is detected (0x1100, 0x68, 0x40, 0x18) ver1.1") != NULL) {
-					flash_detected = 1;
-					break;
-				}
-			}
-			
-			pclose(pipe);
-			
-			if (flash_detected) {
-				settings_file = "/mnt/SDCARD/system.json";
-			} else {
-				settings_file = "/appconfigs/system.json";
-			}
-		}
-	}
-
-    // Store in system.json
-    char* request_body = load_file(settings_file);
-    request_json = cJSON_Parse(request_body);
-    item = cJSON_GetObjectItem(request_json, key);
-    cJSON_SetNumberValue(item, value);
-
-    FILE *file = fopen(settings_file, "w");
-    char *test = cJSON_Print(request_json);
-    fputs(test, file);
     fclose(file);
-    free(request_body);
+    return body;
+}
+
+static const char *getSettingsFile(void) {
+    const char *settings_file = getenv("SETTINGS_FILE");
+	if (settings_file == NULL) {
+		FILE* pipe = popen("dmesg | fgrep '[FSP] Flash is detected (0x1100, 0x68, 0x40, 0x18) ver1.1'", "r");
+		if (!pipe) {
+			FILE* configv4 = fopen("/appconfigs/system.json.old", "r");
+			if (!configv4) {
+				settings_file = "/appconfigs/system.json";
+			} else {
+				settings_file = "/mnt/SDCARD/system.json";
+			}
+			
+			if (configv4) fclose(configv4);
+			
+		} else {
+			char buffer[64];
+			int flash_detected = 0;
+			
+			while (fgets(buffer, sizeof(buffer), pipe) != NULL) {
+				if (strstr(buffer, "[FSP] Flash is detected (0x1100, 0x68, 0x40, 0x18) ver1.1") != NULL) {
+					flash_detected = 1;
+					break;
+				}
+			}
+			
+			pclose(pipe);
+			
+			if (flash_detected) {
+				settings_file = "/mnt/SDCARD/system.json";
+			} else {
+				settings_file = "/appconfigs/system.json";
+			}
+		}
+	}
+    return settings_file;
+}
+
+static cJSON *readSystemSettings(const char *path) {
+    char *body = load_file(path);
+    if (body == NULL)
+        return NULL;
+
+    cJSON *settings = cJSON_ParseWithOpts(body, NULL, 1);
+    free(body);
+    if (!cJSON_IsObject(settings)) {
+        cJSON_Delete(settings);
+        return NULL;
+    }
+    return settings;
+}
+
+int getCurrentSystemValue(const char *key) {
+    cJSON *settings = readSystemSettings(getSettingsFile());
+    cJSON *item = cJSON_GetObjectItem(settings, key);
+    int value = cJSON_IsNumber(item) ? item->valueint : 0;
+    cJSON_Delete(settings);
+    return value;
+}
+
+void setSystemValue(const char *key, int value) {
+    const char *path = getSettingsFile();
+    cJSON *settings = readSystemSettings(path);
+    cJSON *item = cJSON_GetObjectItem(settings, key);
+    if (!cJSON_IsNumber(item)) {
+        cJSON_Delete(settings);
+        return;
+    }
+
+    cJSON_SetNumberValue(item, value);
+    char *body = cJSON_Print(settings);
+    cJSON_Delete(settings);
+    if (body == NULL)
+        return;
+
+    /* Keymon uses its own .tmp file next to the same settings file. */
+    char temporary[PATH_MAX];
+    int length = snprintf(temporary, sizeof(temporary), "%s.simplemenu.tmp", path);
+    if (length >= 0 && (size_t)length < sizeof(temporary)) {
+        FILE *file = fopen(temporary, "w");
+        if (file != NULL) {
+            int written = fputs(body, file) != EOF &&
+                          fflush(file) == 0 && fsync(fileno(file)) == 0;
+            int closed = fclose(file);
+            if (!written || closed != 0 || rename(temporary, path) != 0)
+                unlink(temporary);
+        }
+    }
+    free(body);
 }
 
 void saveConfiguration1() {
@@ -577,7 +573,56 @@ void resetScreenOffTimer() {
     timeoutTimer=SDL_AddTimer(timeoutValue * 1e3, suspend, NULL);
 }
 
+/* Close every descriptor except stdin/stdout/stderr. SimpleMenu exec()s the
+   game launcher and comes back by exec too, so descriptors without
+   close-on-exec (/dev/mi_sys, /dev/mi_gfx, /dev/mi_ao opened by SDL and the MI
+   libs) were inherited by RetroArch and added up on every game (measured on
+   Plus: two of each after one game). */
+void closeInheritedFds(void) {
+	DIR *d = opendir("/proc/self/fd");
+	if (d == NULL)
+		return;
+	int dfd = dirfd(d), fds[256], n = 0;
+	struct dirent *e;
+	while ((e = readdir(d)) != NULL && n < 256) {
+		int fd = atoi(e->d_name);
+		if (fd > 2 && fd != dfd)
+			fds[n++] = fd;
+	}
+	closedir(d);
+	for (int i = 0; i < n; i++)
+		close(fds[i]);
+}
+
+/* SDL 1.2 fbcon locks VT switching and puts its VT in graphics mode with a
+   medium-raw keyboard; SDL_Quit undoes it. A SimpleMenu that died without it
+   (crash, kill -9) leaves that state and the next one hangs waiting for its VT
+   (black screen) or, if a signal wakes it, gets no buttons. Measured on Plus:
+   tty1/tty2 left in KD_GRAPHICS + K_MEDIUMRAW. Restore what SDL_Quit would
+   (switch unlocked, text mode, unicode keyboard like the other VTs) before SDL
+   starts; on a clean start there is nothing to change. */
+void resetVirtualTerminals(void) {
+	char path[16];
+	int mode;
+	for (int n = 1; n <= 8; n++) {
+		snprintf(path, sizeof(path), "/dev/tty%d", n);
+		int fd = open(path, O_RDWR | O_NOCTTY);
+		if (fd < 0)
+			continue;
+		if (n == 1)
+			ioctl(fd, VT_UNLOCKSWITCH, 1);
+		if (ioctl(fd, KDGETMODE, &mode) == 0 && mode == KD_GRAPHICS) {
+			ioctl(fd, KDSETMODE, KD_TEXT);
+			ioctl(fd, KDSKBMODE, K_UNICODE);
+		}
+		close(fd);
+	}
+}
+
 void initSuspendTimer() {
+    /* a previous instance may have died with the screen off (suspend()):
+       isSuspended starts at 0, so make the screen really be on */
+    turnScreenOnOrOff(0);
     timeoutTimer=SDL_AddTimer(timeoutValue * 1e3, suspend, NULL);
     isSuspended=0;
     logMessage("INFO","initSuspendTimer","Suspend timer initialized");
@@ -634,66 +679,35 @@ int setVolumeRaw(int volume, int add, int tiny) {
 
 // Read volume from system config and set this automatic
 int getCurrentVolume() {
-	int sysvolume;
-	int volume;
-	int tiny;
-    int fix;
-    int mute;
-	sysvolume = getCurrentSystemValue("vol");
-    fix = getCurrentSystemValue("audiofix");
-    mute = getCurrentSystemValue("mute");
-	volume = (sysvolume * 3) - 60;
-	tiny = (sysvolume * 3) + 40;
-    
-    int fv = open("/dev/mi_ao", O_RDWR);
-    
-    if (mute == 0) {
-		if (fix == 1) {
-	        if (fv >= 0) {
-			    int buf2[] = {0, 0};
-				uint64_t buf1[] = {sizeof(buf2), (uintptr_t)buf2};
-                
-				ioctl(fv, MI_AO_GETVOLUME, buf1);
-				buf2[1] = volume;
-				ioctl(fv, MI_AO_SETVOLUME, buf1);
-        		close(fv);
-	        }
-        }
-	
-        if (fix == 0) {
-	        char command[100];
-	        sprintf(command, "tinymix set 6 %d", tiny);
-	        system(command);
-	        if (fv >= 0) {
-		        int buf2[] = {0, 0};
-		        uint64_t buf1[] = {sizeof(buf2), (uintptr_t)buf2};
-                
-		        ioctl(fv, MI_AO_GETVOLUME, buf1);
-		        buf2[1] = volume;
-		        ioctl(fv, MI_AO_SETVOLUME, buf1);
-                close(fv); 
-            }
-        }
-            
-        if (sysvolume >= 1) {
-            if (fv >= 0) {
-	        	int buf2[] = {0, 0};
-	        	uint64_t buf1[] = {sizeof(buf2), (uintptr_t)buf2};
-						
-   		     	ioctl(fv, MI_AO_SETMUTE, buf1);
-	        	close(fv);
-			}
-        }
-	} else if (mute == 1) {
-            if (fv >= 0) {
-                int buf2[] = {0, 1};
-		        uint64_t buf1[] = {sizeof(buf2), (uintptr_t)buf2};
-                
-		        ioctl(fv, MI_AO_SETMUTE, buf1);
-                close(fv);
-            }
-    }
-	
+	int sysvolume = getCurrentSystemValue("vol");
+	int fix = getCurrentSystemValue("audiofix");
+	int mute = getCurrentSystemValue("mute");
+	int volume = (sysvolume * 3) - 60;
+	int tiny = (sysvolume * 3) + 40;
+
+	if (mute == 0 && fix == 0) {
+		char command[100];
+		sprintf(command, "tinymix set 6 %d", tiny);
+		system(command);
+	}
+
+	/* one open/close: before, fv was used after close (the unmute ioctl for
+	   vol >= 1 never ran) and closed twice, which could close another fd */
+	int fv = open("/dev/mi_ao", O_RDWR);
+	if (fv >= 0) {
+		int buf2[] = {0, 0};
+		uint64_t buf1[] = {sizeof(buf2), (uintptr_t)buf2};
+		if (mute == 0 && (fix == 0 || fix == 1)) {
+			ioctl(fv, MI_AO_GETVOLUME, buf1);
+			buf2[1] = volume;
+			ioctl(fv, MI_AO_SETVOLUME, buf1);
+		} else if (mute == 1) {
+			buf2[1] = 1;
+			ioctl(fv, MI_AO_SETMUTE, buf1);
+		}
+		close(fv);
+	}
+
 	return sysvolume;
 }
 
@@ -751,6 +765,10 @@ void startmusic() {
 
     if(Mix_OpenAudio(48000, AUDIO_S16SYS, 2, 4096) == -1) {
         fprintf(stderr, "error init SDL_mixer: %s\n", Mix_GetError());
+        /* SDL may be left with its audio open on the fallback dsp driver
+           (miao is not available while audioserver owns the device); shut it
+           down so the next startmusic() probes the drivers again */
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
         return;
     }
 
@@ -763,11 +781,29 @@ void startmusic() {
     Mix_PlayMusic(music, -1);
 }
 
+/* After switching audiofix the device may still be held for a moment by the
+   audioserver that is exiting (kernel: "Dev0 has been already enable device"),
+   so a single startmusic() could fall back to a dead driver and the menu went
+   silent. Retry until the music is really playing (max ~2 s). */
+void startmusicRetry(void) {
+	for (int i = 0; i < 10; i++) {
+		startmusic();
+		if (music != NULL && Mix_PlayingMusic())
+			return;
+		stopmusic();
+		usleep(200000);
+	}
+}
+
 void stopmusic() {
 	Mix_HaltMusic();
 	Mix_FreeMusic(music);
     Mix_CloseAudio();
 	Sound_Quit();
+	/* Mix_CloseAudio() does nothing if Mix_OpenAudio() failed, which left SDL's
+	   audio open and every later startmusic() failing ("already opened"):
+	   the menu music never came back after switching audiofix */
+	SDL_QuitSubSystem(SDL_INIT_AUDIO);
 	music = NULL;
 }
 
@@ -788,6 +824,55 @@ void HW_Init() {
 
 void rumble() {
 
+}
+
+/* Charger state for the 1 s watcher in screen.c, cheap and without popen:
+   Plus/Flip: AXP register 0x00, bits 4/6 = external power present (what
+   axp_test reports as "charging"); V1/V4: GPIO 59. Returns -1 if unknown. */
+int readChargerConnected(void) {
+	if (access("/customer/app/axp_test", F_OK) == 0) {
+		unsigned char reg = 0x00, val = 0;
+		struct i2c_msg msg[2] = {
+			{ .addr = 0x34, .flags = 0,        .len = 1, .buf = &reg },
+			{ .addr = 0x34, .flags = I2C_M_RD, .len = 1, .buf = &val },
+		};
+		struct i2c_rdwr_ioctl_data packets = { .msgs = msg, .nmsgs = 2 };
+		int fd = open("/dev/i2c-1", O_RDWR);
+		if (fd < 0)
+			return -1;
+		int ret = ioctl(fd, I2C_RDWR, &packets);
+		close(fd);
+		if (ret < 0)
+			return -1;
+		return (val & 0x50) ? 1 : 0;
+	} else {
+		int value = -1;
+		FILE *file = fopen("/sys/devices/gpiochip0/gpio/gpio59/value", "r");
+		if (file != NULL) {
+			if (fscanf(file, "%i", &value) != 1)
+				value = -1;
+			fclose(file);
+		}
+		return value;
+	}
+}
+
+/* batmon's shared value (/tmp/batt), -1 if missing or unreadable */
+int readBattFile(void) {
+	int v = -1;
+	FILE *file = fopen("/tmp/batt", "r");
+	if (file != NULL) {
+		if (fscanf(file, "%i", &v) != 1)
+			v = -1;
+		fclose(file);
+	}
+	return v;
+}
+
+/* next getBatteryLevel() takes batmon's value as is, instead of moving the
+   shown percentage 1 % per call */
+void batteryRecalibrate(void) {
+	firstLaunch = 1;
 }
 
 int getBatteryLevel() {
@@ -826,11 +911,40 @@ int getMaxBrightness() {
     return 10;
 }
 
+/* Wifi icon state when wifi is on (Plus/Flip): 4 = host of Koriki's ADHOC
+   (App/Wifi startap() sets the fixed IP 192.168.4.100; clients get .101-.120),
+   1 = connected (operstate "up"), 3 = on but not connected (measured: when the
+   network is lost operstate goes "down" while the IP is kept). Cheap: one
+   ioctl and one sysfs read, no popen. */
+int readWifiLink(void) {
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd >= 0) {
+		struct ifreq ifr;
+		memset(&ifr, 0, sizeof(ifr));
+		strncpy(ifr.ifr_name, "wlan0", IFNAMSIZ - 1);
+		int isAp = ioctl(fd, SIOCGIFADDR, &ifr) == 0 &&
+			((struct sockaddr_in *)&ifr.ifr_addr)->sin_addr.s_addr == inet_addr("192.168.4.100");
+		close(fd);
+		if (isAp)
+			return 4;
+	}
+	char st[16] = "";
+	FILE *f = fopen("/sys/class/net/wlan0/operstate", "r");
+	if (f != NULL) {
+		if (fgets(st, sizeof(st), f) == NULL)
+			st[0] = 0;
+		fclose(f);
+	}
+	return strncmp(st, "up", 2) == 0 ? 1 : 3;
+}
+
+/* 0 off, 1 connected, 2 no wifi (V1/V4), 3 on but not connected, 4 ADHOC host */
 int getCurrentWifi() {
     MMplus = access("/customer/app/axp_test", F_OK);
     
 	if (MMplus == 0) {
-        return getCurrentSystemValue("wifi");
+        int w = getCurrentSystemValue("wifi");
+        return (w == 1) ? readWifiLink() : w;
     } else {
 		return 2;
     }

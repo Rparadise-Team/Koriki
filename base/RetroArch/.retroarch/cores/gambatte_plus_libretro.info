@@ -1,0 +1,35 @@
+# Software Information
+display_name = "Nintendo - Game Boy / Color (Gambatte Plus)"
+authors = "Sinamas"
+supported_extensions = "gb|gbc|dmg"
+corename = "Gambatte Plus"
+license = "GPLv2"
+permissions = ""
+display_version = "v0.5.0 (cable link, infrared)"
+categories = "Emulator"
+
+# Hardware Information
+manufacturer = "Nintendo"
+systemname = "Game Boy/Game Boy Color"
+systemid = "game_boy"
+
+# Libretro Features
+supports_no_game = "false"
+database = "Nintendo - Game Boy|Nintendo - Game Boy Color"
+savestate = "true"
+savestate_features = "deterministic"
+core_options = "true"
+hw_render = "false"
+is_experimental = "false"
+
+# BIOS / Firmware
+firmware_count = 2
+firmware0_desc = "gb_bios.bin (Game Boy BIOS)"
+firmware0_path = "gb_bios.bin"
+firmware0_opt = "true"
+firmware1_desc = "gbc_bios.bin (Game Boy Color BIOS)"
+firmware1_path = "gbc_bios.bin"
+firmware1_opt = "true"
+notes = "(!) gb_bios.bin (md5): 32fbbd84168d3482956eb3c5051637f5|(!) gbc_bios.bin (md5): dbfce9db9deaa2567f6a84fde55f9680|Cable Link (netplay): GB Link Mode option set to Cable Link on both consoles.|Infrared (Game Boy Color): when both consoles play the same game."
+
+description = "A port of the Gambatte Game Boy emulator to libretro, with the link cable over netplay: in the Cable Link mode both Game Boys of the session run on each console (only the buttons travel) when both play the same game, with the Game Boy Color infrared port between them too (Mystery Gift, Pokemon Pinball, Card GB...), and a real time cable when the games differ. Reasonably accurate and blisteringly fast, an excellent choice on low-power systems."

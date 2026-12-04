@@ -20,6 +20,7 @@ void performChoosingAction();
 void performGroupChoosingAction();
 void performSettingsChoosingAction();
 void performScreenSettingsChoosingAction();
+void performMenuColorsChoosingAction();
 void performAppearanceSettingsChoosingAction();
 void performSystemSettingsChoosingAction();
 void performHelpAction();

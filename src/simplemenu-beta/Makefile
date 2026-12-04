@@ -60,10 +60,14 @@ endif
 # You can use Ofast too but it can be more prone to bugs, careful.
 CFLAGS +=  -I.
 LDFLAGS = -Wl,--start-group $(LIBS) -Wl,--end-group -Wl,--as-needed -Wl,--gc-sections -flto
+ifeq ($(PLATFORM), MMIYOO)
+	# export our SDL_Delay (src/logic/sdl_delay.c) so libSDL uses it instead of its busy-wait one
+	LDFLAGS += -Wl,--dynamic-list=src/exports.list
+endif
 
-DEBUG=NO
+DEBUG ?= NO
 
-ifeq ($(DEBUG), NO)
+ifeq ($(DEBUG), YES)
 	CFLAGS +=  -DDEBUG -g3
 else
 	LDFLAGS	+=  -s -lm

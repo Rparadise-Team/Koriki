@@ -363,7 +363,6 @@ void close_framebuffer() {
 
 // Thread to draw the osd info - VERSIÓN HÍBRIDA: guarda fondo + dibuja cada frame
 static void *osd_thread(void *param) {
-	osd_running = 1;
 	gettimeofday(&osd_timer, NULL);
 	
 	if(miyoo_v4_mode == -1)
@@ -434,8 +433,22 @@ static void *osd_thread(void *param) {
 void osd_show(int item) {
 	osd_item = item;
 	if(!osd_running) {
-		pthread_create(&thread_id, NULL, osd_thread, NULL);
-		pthread_setschedprio(thread_id, 1);	// priority = 1
+		/* Detached thread: a joinable one that is never joined keeps its
+		 * 8 MB stack mapped (measured on the Plus: +8 MB VmSize per OSD, so
+		 * after a few hundred OSDs pthread_create fails and no OSD shows).
+		 * osd_running is set here, before the thread exists, so two quick
+		 * presses cannot start two threads. */
+		pthread_attr_t attr;
+		gettimeofday(&osd_timer, NULL);
+		osd_running = 1;
+		pthread_attr_init(&attr);
+		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+		if (pthread_create(&thread_id, &attr, osd_thread, NULL) == 0) {
+			pthread_setschedprio(thread_id, 1);	// priority = 1
+		} else {
+			osd_running = 0;
+		}
+		pthread_attr_destroy(&attr);
 	} else {
 		gettimeofday(&osd_timer, NULL);
 	}

@@ -1393,6 +1393,10 @@ def create_saved_networks_menu():
 	for confName in sorted(listdir(netconfdir)):
 		if not confName.endswith('.conf'):
 			continue
+		# <ssid>_wpa.conf is the wpa_supplicant copy written by writeconfig(),
+		# not this format: parsing it printed "Error parsing conf line"
+		if confName.endswith('_wpa.conf'):
+			continue
 		ssid = unquote_plus(confName[:-5])
 
 		detail = {
@@ -1405,6 +1409,8 @@ def create_saved_networks_menu():
 		try:
 			with open(netconfdir + confName) as f:
 				for line in f:
+					if '=' not in line:		# blank or foreign line
+						continue
 					key, value = line.split('=', 1)
 					key = key.strip()
 					value = value.strip()

@@ -1,0 +1,270 @@
+<!doctype html><html><head><meta charset=utf-8><title>Miyoo Mirror</title>
+<meta name=viewport content='width=device-width,initial-scale=1'>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}
+#v{width:100%;height:100%;object-fit:contain;display:block}
+#m{display:none;position:fixed;left:0;right:0;bottom:8%;text-align:center;font:20px sans-serif;color:#ccc}
+#m span,#s span{background:rgba(0,0,0,.7);padding:8px 16px;border-radius:6px}
+#s{display:none;position:fixed;left:0;right:0;top:4%;text-align:center;font:18px sans-serif;color:#ddd;cursor:pointer}</style></head>
+<body><canvas id=v width=640 height=480></canvas><div id=m><span>Reconnecting&hellip;</span></div>
+<div id=s><span>&#128264; Click or press OK to enable sound</span></div>
+<script>
+/* The page reads the MJPEG stream itself and draws every frame on a canvas.
+   Chrome's own <img> MJPEG renderer sometimes goes black while frames keep arriving;
+   here the page knows when the last frame was drawn and reconnects when it stalls.
+   The last frame stays on screen while reconnecting.
+   Latency: reading the stream and decoding the JPEGs runs in a Web Worker, so a slow
+   main thread (TV boxes) does not stop the network reads and old frames never pile up.
+   Only the newest frame is decoded, and only one decoded frame waits for the screen;
+   the rest is dropped. When the page keeps dropping frames it asks the console for
+   fewer (/rate), which also saves wifi bandwidth; it tries more again later.
+   Scaling: a nearest-neighbour stretch by a non-integer factor (480 -> 1080 lines is
+   x2.25) is drawn by the GPU as two triangles that round differently, so fine patterns
+   such as scanline filters look different on each side of the diagonal. So the canvas
+   keeps the console resolution and is shown at the largest whole multiple that fits
+   the screen (x2 = 1280x960 on 1080p, black borders), on whole device pixels: exact
+   pixels and the least work for weak TV boxes. ?scale=N forces the multiple.
+   ?fill fills the screen instead: the frame is drawn at an integer multiple on a big
+   canvas and the browser only scales that down smoothly (uniform, but heavier; the
+   multiple is lowered on devices where that drawing is slow).
+   Add ?debug to the address to see the numbers. */
+var v=document.getElementById('v'),m=document.getElementById('m'),W=window;
+var Q=location.search,DBG=/[?&]debug/.test(Q),FK=/[?&]scale=(\d)/.exec(Q),FILL=/[?&]fill/.test(Q),LEG=/[?&]legacy/.test(Q);
+/* ?legacy: behaves like the first version (stream read and decoded on the page, big canvas,
+   no frame-rate requests, server sends every frame) to compare on the same device */
+if(LEG)FILL=true;
+function msg(b){m.style.display=b?'block':'none'}
+/* stream reader + decoder; runs inside the worker, or on the page when there is none */
+function core(post,G){
+  var ac=null,gen=0,sid=0,base='',busy=0,pend=null,pt=0,ready=null,outst=0,td=new TextDecoder();
+  var leg=0,skipw=0,cap=0,good=0,st={rx:0,dec:0,shown:0,bytes:0,dms:0},win={rx:0,dec:0,shown:0},tw=Date.now();
+  var buf=new Uint8Array(1<<20),pos=0,len=0,need=-1,nxt=0;
+  /* console clock - page clock, from the /time reply with the shortest round trip */
+  var sync=function(n,best,off){
+    var t0=Date.now();
+    G.fetch(base+'/time?t='+t0,{cache:'no-store'}).then(function(r){return r.text()}).then(function(v){
+      var t1=Date.now();if(t1-t0<best){best=t1-t0;off=+v-(t0+t1)/2}
+      if(n>1)sync(n-1,best,off);else if(best<1e9)post({t:'off',v:off,rtt:best});
+    },function(){});
+  };
+  var push=function(d){
+    if(len+d.length>buf.length){
+      var keep=len-pos,nb=keep+d.length>buf.length?new Uint8Array(Math.max(buf.length*2,keep+d.length)):buf;
+      nb.set(buf.subarray(pos,len));buf=nb;len=keep;pos=0;
+    }
+    buf.set(d,len);len+=d.length;if(pos==len){pos=len=0}
+  };
+  var hdrEnd=function(){for(var i=pos;i+3<len&&i<pos+1024;i++)if(buf[i]==13&&buf[i+1]==10&&buf[i+2]==13&&buf[i+3]==10)return i;return -1};
+  var send=function(b){outst=1;st.shown++;post({t:'f',b:b.b,x:b.x},[b.b])};
+  var kick=function(){
+    if(busy||ready||!pend)return;
+    var j=pend,x=pt,t0=Date.now();pend=null;busy=1;
+    G.createImageBitmap(new Blob([j],{type:'image/jpeg'})).then(function(bm){
+      var b={b:bm,x:x};
+      st.dec++;st.dms=st.dms*0.9+(Date.now()-t0)*0.1;
+      if(outst){if(ready&&ready.b.close)ready.b.close();ready=b}else send(b);
+    },function(){}).then(function(){busy=0;kick()});
+  };
+  var rate=function(f){if(f!=cap){cap=f;G.fetch(base+'/rate?id='+sid+'&fps='+f,{cache:'no-store'}).catch(function(){})}};
+  var adapt=function(){
+    /* every 2 s: a page that drops a fifth of the frames asks for 30 fps (every second
+       frame at 60; anything between 31 and 59 would end up as 30 anyway), and tries all
+       frames again after 10 s without drops. Never less than 30 from here. */
+    var t=Date.now();if(leg||t-tw<2000)return;
+    var rx=st.rx-win.rx,dr=rx-(st.shown-win.shown);
+    win={rx:st.rx,dec:st.dec,shown:st.shown};tw=t;
+    if(skipw>0){skipw--;return}          /* the first seconds of a stream are warm-up, not drops */
+    if(rx>10&&dr>rx*0.2){good=0;if(!cap)rate(30)}
+    else if(cap&&dr<rx*0.05&&++good>=5){good=0;rate(0)}
+  };
+  var stop=function(){gen++;if(ac){ac.abort();ac=null}pend=null;pos=len=0;need=-1};
+  var start=function(){
+    stop();
+    var my=gen;sid=(Math.random()*1e9|0)+1;cap=0;good=0;skipw=2;ac=new AbortController();
+    G.fetch(base+'/stream?id='+sid+(leg?'&legacy=1':'')+'&t='+Date.now(),{signal:ac.signal,cache:'no-store'}).then(function(r){
+      var rd=r.body.getReader();
+      var pump=function(){return rd.read().then(function(d){
+        if(d.done||my!=gen)throw 0;
+        st.bytes+=d.value.length;push(d.value);
+        for(;;){
+          if(need<0){
+            var i=hdrEnd();
+            if(i<0){if(len-pos>1024)throw 0;break}
+            var hs=td.decode(buf.subarray(pos,i)),h=/Content-Length:\s*(\d+)/i.exec(hs),xt=/X-T:\s*([\d.]+)/i.exec(hs);
+            pos=i+4;
+            if(!h)continue;
+            need=+h[1];nxt=xt?+xt[1]:0;
+          }
+          if(len-pos<need)break;
+          pend=buf.slice(pos,pos+need);pt=nxt;pos+=need;need=-1;st.rx++;
+        }
+        kick();adapt();
+        return pump();
+      })};
+      return pump();
+    }).catch(function(){}).then(function(){if(my==gen)post({t:'end'})});
+  };
+  return function(d){
+    if(d.t=='start'){base=d.base;leg=d.legacy;start();sync(8,1e9,0)}
+    else if(d.t=='sync')sync(8,1e9,0);
+    else if(d.t=='stop')stop();
+    else if(d.t=='ack'){outst=0;if(ready){var b=ready;ready=null;send(b)}kick()}
+    else if(d.t=='st')post({t:'st',s:{rx:st.rx,dec:st.dec,shown:st.shown,bytes:st.bytes,dms:st.dms},cap:cap});   /* a copy: on the page the object is shared */
+  };
+}
+var tell=null,cur=null,curx=0,off=null,lat=[],k=0,dms=0,last=Date.now(),mode='img',live=0;
+if(W.fetch&&W.ReadableStream&&W.createImageBitmap&&W.AbortController&&W.TextDecoder){
+  var x=v.getContext('2d',{alpha:false})||v.getContext('2d');
+  var scale=function(w,h){
+    if(FK)return Math.max(1,+FK[1]);
+    var r=Math.min(innerWidth/w,innerHeight/h)*(W.devicePixelRatio||1);
+    return Math.max(1,Math.min(k||4,Math.ceil(r-0.01)));
+  };
+  /* native canvas: whole multiple, placed on whole device pixels */
+  var zk=0,layout=function(){
+    var w=v.width,h=v.height,d=W.devicePixelRatio||1,dw=innerWidth*d,dh=innerHeight*d,st=v.style;
+    zk=FK?Math.max(1,+FK[1]):Math.floor(Math.min(dw/w,dh/h));
+    if(zk<1){zk=0;st.cssText='';return}          /* screen smaller than the console: smooth fit */
+    st.cssText='position:fixed;width:'+(zk*w/d)+'px;height:'+(zk*h/d)+'px;left:'+(Math.round((dw-zk*w)/2)/d)+
+      'px;top:'+(Math.round((dh-zk*h)/2)/d)+'px;image-rendering:pixelated;image-rendering:crisp-edges';
+    if(st.imageRendering!='pixelated')st.imageRendering='pixelated';
+  };
+  if(!FILL){W.addEventListener('resize',layout);layout()}
+  var paint=function(){
+    if(!cur)return;
+    var b=cur,t0=performance.now();cur=null;
+    if(!FILL){
+      if(v.width!=b.width||v.height!=b.height){v.width=b.width;v.height=b.height;layout()}
+      x.drawImage(b,0,0);
+    }else{
+      var kk=scale(b.width,b.height);
+      if(v.width!=b.width*kk||v.height!=b.height*kk){v.width=b.width*kk;v.height=b.height*kk}
+      x.imageSmoothingEnabled=false;
+      x.drawImage(b,0,0,v.width,v.height);
+      /* a device where the big canvas is slow to draw gets a smaller multiple */
+      if(dms>6&&kk>1&&!FK&&!LEG){k=kk-1;dms=0}
+    }
+    if(b.close)b.close();
+    dms=dms*0.9+(performance.now()-t0)*0.1;
+    /* capture on the console -> drawn here (the screen shows it at the next refresh) */
+    if(off!==null&&curx){lat.push(Date.now()+off-curx);if(lat.length>240)lat.shift()}
+    last=Date.now();msg(0);tell({t:'ack'});
+  };
+  var onmsg=function(d){
+    if(d.t=='f'){if(cur&&cur.close)cur.close();cur=d.b;curx=d.x;paint()}
+    else if(d.t=='off'){off=d.v;W.__rtt=d.rtt}
+    else if(d.t=='end'){if(live&&!document.hidden){msg(1);setTimeout(function(){if(live)begin()},500)}}
+    else if(d.t=='st')showst(d);
+  };
+  var begin=function(){live=1;last=Date.now();tell({t:'start',base:location.origin,legacy:LEG?1:0})};
+  var halt=function(){live=0;tell({t:'stop'})};
+  /* microtask, not setTimeout: chained timers get clamped to 4 ms */
+  var local=function(){mode=LEG?'legacy':'page';var c=core(function(d){Promise.resolve().then(function(){onmsg(d)})},W);tell=function(d){c(d)};begin()};
+  var wk=null;
+  try{
+    wk=new Worker(URL.createObjectURL(new Blob(['var c=('+core+')(function(d,t){postMessage(d,t||[])},self);'+
+      'onmessage=function(e){c(e.data)};postMessage({t:"cap",ok:!!(self.fetch&&self.createImageBitmap&&self.ReadableStream&&self.AbortController&&self.TextDecoder)})'],{type:'text/javascript'})));
+  }catch(e){wk=null}
+  if(wk&&LEG){wk.terminate();wk=null}
+  if(wk){
+    var to=setTimeout(function(){wk.terminate();wk=null;local()},2000);
+    wk.onerror=function(){if(to){clearTimeout(to);to=0;wk=null;local()}};
+    wk.onmessage=function(e){
+      if(e.data.t=='cap'){clearTimeout(to);to=0;if(e.data.ok){mode='worker';tell=function(d){wk.postMessage(d)};begin()}else{wk.terminate();wk=null;local()}}
+      else onmsg(e.data);
+    };
+  }else local();
+  setInterval(function(){if(tell&&live&&!document.hidden&&Date.now()-last>2500){msg(1);begin()}},1000);
+  setInterval(function(){if(tell&&live&&!document.hidden)tell({t:'sync'})},30000);   /* clocks drift */
+  W.__lat=function(){return lat.slice()};
+  /* do not keep the console encoding for a tab nobody is looking at */
+  document.addEventListener('visibilitychange',function(){if(!tell)return;if(document.hidden)halt();else begin()});
+}else{
+  /* old browsers: plain <img>, reloaded whenever it fails */
+  var i=document.createElement('img');i.id='v';v.parentNode.replaceChild(i,v);
+  var go=function(){i.src='/stream?t='+Date.now()};
+  i.onerror=function(){msg(1);setTimeout(go,1000)};i.onload=function(){msg(0)};go();
+}
+/* ?debug: what this browser manages, once a second */
+var dbg=null,ps=null,pt=0;
+function latx(){
+  if(!lat.length)return '';
+  var a=lat.slice().sort(function(p,q){return p-q});
+  return '  latency '+a[a.length>>1].toFixed(0)+' ms (p90 '+a[a.length*0.9|0].toFixed(0)+')';
+}
+function showst(d){
+  var s=d.s,t=Date.now(),dt=(t-pt)/1000;
+  if(ps&&dt>0)dbg.textContent=mode+'  recv '+((s.rx-ps.rx)/dt).toFixed(0)+' fps  shown '+((s.shown-ps.shown)/dt).toFixed(0)+
+    ' fps  '+((s.bytes-ps.bytes)/dt/1024).toFixed(0)+' KB/s\ndecode '+s.dms.toFixed(1)+' ms  draw '+dms.toFixed(1)+
+    ' ms'+latx()+'\ncanvas '+v.width+'x'+v.height+(FILL?' fill':zk?' x'+zk:' fit')+'  asked '+(d.cap||'all')+' fps';
+  ps=s;pt=t;
+}
+if(DBG){
+  dbg=document.createElement('pre');
+  dbg.style.cssText='position:fixed;left:8px;top:8px;margin:0;padding:6px 10px;background:rgba(0,0,0,.7);color:#0f0;font:14px monospace;z-index:9';
+  document.body.appendChild(dbg);
+  if(mode=='img')dbg.textContent='img fallback (no fetch streams)';
+  setInterval(function(){if(tell)tell({t:'st'})},1000);
+}
+
+/* Sound: raw PCM from /audio ("AUD1" packets) played with Web Audio, ~80 ms ahead.
+   Browsers only start audio after a user gesture, so a hint is shown until then. The
+   stream is only opened while sound is actually playing here: the console silences its
+   own speaker while somebody listens. */
+(function(){
+  var AC=W.AudioContext||W.webkitAudioContext,s=document.getElementById('s');
+  if(!AC||!W.fetch||!W.ReadableStream||!W.AbortController)return;
+  var ctx=null,ab=null,agen=0,nt=0,off=0,pend=[],plen=0,fmt=null;
+  var hint=function(b){s.style.display=b?'block':'none'};
+  var flush=function(){
+    if(!plen||!fmt)return;
+    var ch=fmt[1],n=plen/ch|0,b=ctx.createBuffer(ch,n,fmt[0]),c,i,j,k=0;
+    var d=[];for(c=0;c<ch;c++)d.push(b.getChannelData(c));
+    for(j=0;j<pend.length;j++){var a=pend[j];for(i=0;i+ch<=a.length;i+=ch,k++)for(c=0;c<ch;c++)d[c][k]=a[i+c]/32768}
+    pend=[];plen=0;
+    var now=ctx.currentTime;
+    if(nt<now+0.01)nt=now+0.08;            /* underrun or first chunk */
+    if(nt>now+0.35)return;                 /* too far ahead (tab was busy): drop to catch up */
+    var src=ctx.createBufferSource();src.buffer=b;src.connect(ctx.destination);src.start(nt);nt+=n/fmt[0];
+  };
+  var astop=function(){agen++;if(ab){ab.abort();ab=null}pend=[];plen=0};
+  var astart=function(){
+    astop();
+    if(!ctx||ctx.state!='running'||document.hidden)return;
+    var my=agen;ab=new AbortController();nt=0;
+    fetch('/audio?t='+Date.now(),{signal:ab.signal,cache:'no-store'}).then(function(r){
+      if(r.status==404){hint(0);my=-1;throw 0}           /* sound sent to the console */
+      var rd=r.body.getReader(),buf=new Uint8Array(0);
+      var pump=function(){return rd.read().then(function(d){
+        if(d.done||my!=agen)throw 0;
+        if(buf.length){var t=new Uint8Array(buf.length+d.value.length);t.set(buf);t.set(d.value,buf.length);buf=t}else buf=d.value;
+        while(buf.length>=16){
+          var dv=new DataView(buf.buffer,buf.byteOffset,16);
+          if(dv.getUint32(0,true)!=0x31445541)throw 0;     /* "AUD1" */
+          var rate=dv.getUint32(4,true),ch=dv.getUint16(8,true),n=dv.getUint32(12,true);
+          if(buf.length<16+n)break;
+          var pcm=new Int16Array(buf.slice(16,16+n).buffer);buf=buf.subarray(16+n);
+          if(!fmt||fmt[0]!=rate||fmt[1]!=ch){flush();fmt=[rate,ch];nt=0}
+          pend.push(pcm);plen+=pcm.length;
+          if(plen/ch>=1024)flush();
+        }
+        return pump();
+      })};
+      return pump();
+    }).catch(function(){}).then(function(){if(my==agen)setTimeout(function(){if(my==agen)astart()},1000)});
+  };
+  var enable=function(){
+    try{if(!ctx)ctx=new AC();}catch(e){return}
+    var go=function(){if(ctx.state=='running'){hint(0);astart()}else hint(1)};
+    if(ctx.state!='running'&&ctx.resume)ctx.resume().then(go,go);else go();
+  };
+  /* first check whether the server sends sound at all */
+  fetch('/stats',{cache:'no-store'}).then(function(r){return r.text()}).then(function(t){
+    if(!/^audio 1/m.test(t))return;
+    enable();
+    if(!ctx||ctx.state!='running')hint(1);
+    var g=function(){if(!ctx||ctx.state!='running'||!ab)enable()};
+    document.addEventListener('click',g);document.addEventListener('keydown',g);document.addEventListener('touchend',g);
+    document.addEventListener('visibilitychange',function(){if(document.hidden)astop();else if(ctx&&ctx.state=='running')astart()});
+  },function(){});
+})();
+</script></body></html>

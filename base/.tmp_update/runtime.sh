@@ -31,6 +31,7 @@ export SYSTEM_PATH="${SDCARD_PATH}/Koriki"
 
 export LD_LIBRARY_PATH="${SYSTEM_PATH}/lib:${LD_LIBRARY_PATH}"
 export PATH="${SYSTEM_PATH}/bin:${PATH}"
+export CURL_CA_BUNDLE="${SYSTEM_PATH}/lib/python2.7/site-packages/certifi/cacert.pem"
 
 export SWAPFILE="/mnt/SDCARD/cachefile"
 export CPUSAVE="/mnt/SDCARD/.simplemenu/cpu.sav"
@@ -736,6 +737,16 @@ fi
 
 # check if wifi value is ON or OFF
 if [ "$MODEL" == "MMP" ]; then
+	# WiFi power saving off (MM+ and Flip, Realtek 8188fu). The firmware loads
+	# the driver at boot with its defaults (rtw_power_mgnt=2, maximum saving:
+	# 30-100 ms of extra latency, bad for netplay). The driver reads these
+	# when the chip comes up (axp_test wifion), here and in the WiFi app,
+	# and keeps them until power off.
+	WIFI_PARAMS=/sys/module/8188fu/parameters
+	for p in rtw_power_mgnt rtw_ips_mode rtw_smart_ps rtw_lps_chk_by_tp; do
+		[ -w "$WIFI_PARAMS/$p" ] && echo 0 > "$WIFI_PARAMS/$p"
+	done
+
 	filewifi="/mnt/SDCARD/.simplemenu/wifi.sav"
 	chain="ssid=\"MiyooMini\""
 	ESSID=$(sed -n 's/^\s*ssid="\([^"]*\)".*/\1/p' /appconfigs/wpa_supplicant.conf)
@@ -761,24 +772,38 @@ if [ "$MODEL" == "MMP" ]; then
 					
 					sleep 0.5
 					
+					# Second scan only if the first one missed the network (the first scan
+					# right after "ifconfig up" can come back incomplete); before, a network
+					# found only by the second scan left the WiFi on but never connected.
+					ssid_found=""
 					if /mnt/SDCARD/Koriki/bin/iwlist wlan0 scan | grep -q "$ESSID"; then
+						ssid_found=1
+					elif /mnt/SDCARD/Koriki/bin/iwlist wlan0 scan | grep -q "$ESSID"; then
+						ssid_found=1
+					fi
+					
+					if [ -n "$ssid_found" ]; then
 						echo "ssid found!"
 						echo "enable autowifi"
 						sleep 0.5
 						/mnt/SDCARD/Koriki/bin/wpa_supplicant -B -D nl80211 -i wlan0 -c /appconfigs/wpa_supplicant.conf
 						/sbin/udhcpc -i wlan0 -s /etc/init.d/udhcpc.script &
 						echo "connecting..."
-						while true; do
+						# Wait for the IP up to 2 minutes (wrong password or no DHCP: before,
+						# this loop ran ifconfig | grep every 2 s until the console was turned off)
+						tries=0
+						while [ $tries -lt 60 ]; do
 							if /sbin/ifconfig wlan0 | grep -q "inet addr"; then
 								echo "connected!"
 								/mnt/SDCARD/Koriki/bin/ntpdate -u pool.ntp.org
 								echo "sinc network time"
 								break
 							else
+								tries=$((tries + 1))
 								sleep 2
 							fi
 						done &
-					elif ! /mnt/SDCARD/Koriki/bin/iwlist wlan0 scan | grep -q "$ESSID"; then
+					else
 						echo "ssid not found..."
 						echo "disable autowifi"
 						sleep 0.5
@@ -823,34 +848,45 @@ if [ "$MODEL" == "MMP" ]; then
 	fi
 fi     
 
+# Copy the RetroArch binary of this model only when it is not already there
+# (before, every boot deleted and rewrote 8-9 MB on the SD card). cmp only reads.
+install_retroarch() {
+	cmp -s "$1" "${RETROARCH_PATH}"/retroarch && return 0
+	rm -f "${RETROARCH_PATH}"/retroarch
+	cp "$1" "${RETROARCH_PATH}"/retroarch
+}
+
 # autochange retroarch version and show/quit networks app
 
 if [ ! -f /customer/app/axp_test ]; then
-	rm "${RETROARCH_PATH}"/retroarch
 	if [ "$SUBMODEL" == "MM" ]; then
-		cp "${RETROARCH_PATH}"/retroarch.mini "${RETROARCH_PATH}"/retroarch
-		sed -i 's|^video_fullscreen_x = "752"$|video_fullscreen_x = "640"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_fullscreen_y = "560"$|video_fullscreen_y = "480"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_windowed_position_width = "752"$|video_windowed_position_width = "640"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_windowed_position_height = "560"$|video_windowed_position_height = "480"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_window_auto_width_max = "752"$|video_window_auto_width_max = "640"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_window_auto_height_max = "560"$|video_window_auto_height_max = "480"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^custom_viewport_width = "752"$|custom_viewport_width = "640"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^custom_viewport_height = "560"$|custom_viewport_height = "480"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^input_overlay = ":/.retroarch/overlay/CTR/Perfect_CRT-560p.cfg"$|input_overlay = ":/.retroarch/overlay/CTR/Perfect_CRT-240p.cfg"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
+		install_retroarch "${RETROARCH_PATH}"/retroarch.mini
+		sed -i \
+			-e 's|^video_fullscreen_x = "752"$|video_fullscreen_x = "640"|' \
+			-e 's|^video_fullscreen_y = "560"$|video_fullscreen_y = "480"|' \
+			-e 's|^video_windowed_position_width = "752"$|video_windowed_position_width = "640"|' \
+			-e 's|^video_windowed_position_height = "560"$|video_windowed_position_height = "480"|' \
+			-e 's|^video_window_auto_width_max = "752"$|video_window_auto_width_max = "640"|' \
+			-e 's|^video_window_auto_height_max = "560"$|video_window_auto_height_max = "480"|' \
+			-e 's|^custom_viewport_width = "752"$|custom_viewport_width = "640"|' \
+			-e 's|^custom_viewport_height = "560"$|custom_viewport_height = "480"|' \
+			-e 's|^input_overlay = ":/.retroarch/overlay/CTR/Perfect_CRT-560p.cfg"$|input_overlay = ":/.retroarch/overlay/CTR/Perfect_CRT-240p.cfg"|' \
+			"${RETROARCH_PATH}/.retroarch/retroarch.cfg"
 	fi
 	
 	if [ "$SUBMODEL" == "MMv4" ]; then
-		cp "${RETROARCH_PATH}"/retroarch.miniv4 "${RETROARCH_PATH}"/retroarch
-		sed -i 's|^video_fullscreen_x = "640"$|video_fullscreen_x = "752"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_fullscreen_y = "480"$|video_fullscreen_y = "560"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_windowed_position_width = "640"$|video_windowed_position_width = "752"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_windowed_position_height = "480"$|video_windowed_position_height = "560"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_window_auto_width_max = "640"$|video_window_auto_width_max = "752"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_window_auto_height_max = "480"$|video_window_auto_height_max = "560"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^custom_viewport_width = "640"$|custom_viewport_width = "752"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^custom_viewport_height = "480"$|custom_viewport_height = "560"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^input_overlay = ":/.retroarch/overlay/CTR/Perfect_CRT-240p.cfg"$|input_overlay = ":/.retroarch/overlay/CTR/Perfect_CRT-560p.cfg"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
+		install_retroarch "${RETROARCH_PATH}"/retroarch.miniv4
+		sed -i \
+			-e 's|^video_fullscreen_x = "640"$|video_fullscreen_x = "752"|' \
+			-e 's|^video_fullscreen_y = "480"$|video_fullscreen_y = "560"|' \
+			-e 's|^video_windowed_position_width = "640"$|video_windowed_position_width = "752"|' \
+			-e 's|^video_windowed_position_height = "480"$|video_windowed_position_height = "560"|' \
+			-e 's|^video_window_auto_width_max = "640"$|video_window_auto_width_max = "752"|' \
+			-e 's|^video_window_auto_height_max = "480"$|video_window_auto_height_max = "560"|' \
+			-e 's|^custom_viewport_width = "640"$|custom_viewport_width = "752"|' \
+			-e 's|^custom_viewport_height = "480"$|custom_viewport_height = "560"|' \
+			-e 's|^input_overlay = ":/.retroarch/overlay/CTR/Perfect_CRT-240p.cfg"$|input_overlay = ":/.retroarch/overlay/CTR/Perfect_CRT-560p.cfg"|' \
+			"${RETROARCH_PATH}/.retroarch/retroarch.cfg"
 	fi
 	
 #	sed -i 's|^audio_latency = "64"$|audio_latency = "32"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
@@ -858,37 +894,47 @@ if [ ! -f /customer/app/axp_test ]; then
 	sync
 	if [ -f "${SDCARD_PATH}"/.simplemenu/apps/Ftp.sh ]; then
 		mv "${SDCARD_PATH}"/.simplemenu/apps/Ftp.sh "${SDCARD_PATH}"/.simplemenu/apps/Ftp
+		NET_APPS_MOVED="hidden"
 		sync
 	fi
 	if [ -f "${SDCARD_PATH}"/.simplemenu/apps/Ssh.sh ]; then
 		mv "${SDCARD_PATH}"/.simplemenu/apps/Ssh.sh "${SDCARD_PATH}"/.simplemenu/apps/Ssh
+		NET_APPS_MOVED="hidden"
+		sync
+	fi
+	if [ -f "${SDCARD_PATH}"/.simplemenu/apps/Mirror.sh ]; then
+		mv "${SDCARD_PATH}"/.simplemenu/apps/Mirror.sh "${SDCARD_PATH}"/.simplemenu/apps/Mirror
+		NET_APPS_MOVED="hidden"
 		sync
 	fi
 else
-	rm "${RETROARCH_PATH}"/retroarch
 	if [ "$SUBMODEL" == "MMFLIP" ]; then
-		cp "${RETROARCH_PATH}"/retroarch.miniflip "${RETROARCH_PATH}"/retroarch
-		sed -i 's|^video_fullscreen_x = "640"$|video_fullscreen_x = "752"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_fullscreen_y = "480"$|video_fullscreen_y = "560"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_windowed_position_width = "640"$|video_windowed_position_width = "752"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_windowed_position_height = "480"$|video_windowed_position_height = "560"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_window_auto_width_max = "640"$|video_window_auto_width_max = "752"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_window_auto_height_max = "480"$|video_window_auto_height_max = "560"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^custom_viewport_width = "640"$|custom_viewport_width = "752"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^custom_viewport_height = "480"$|custom_viewport_height = "560"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^input_overlay = ":/.retroarch/overlay/CTR/Perfect_CRT-240p.cfg"$|input_overlay = ":/.retroarch/overlay/CTR/Perfect_CRT-560p.cfg"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
+		install_retroarch "${RETROARCH_PATH}"/retroarch.miniflip
+		sed -i \
+			-e 's|^video_fullscreen_x = "640"$|video_fullscreen_x = "752"|' \
+			-e 's|^video_fullscreen_y = "480"$|video_fullscreen_y = "560"|' \
+			-e 's|^video_windowed_position_width = "640"$|video_windowed_position_width = "752"|' \
+			-e 's|^video_windowed_position_height = "480"$|video_windowed_position_height = "560"|' \
+			-e 's|^video_window_auto_width_max = "640"$|video_window_auto_width_max = "752"|' \
+			-e 's|^video_window_auto_height_max = "480"$|video_window_auto_height_max = "560"|' \
+			-e 's|^custom_viewport_width = "640"$|custom_viewport_width = "752"|' \
+			-e 's|^custom_viewport_height = "480"$|custom_viewport_height = "560"|' \
+			-e 's|^input_overlay = ":/.retroarch/overlay/CTR/Perfect_CRT-240p.cfg"$|input_overlay = ":/.retroarch/overlay/CTR/Perfect_CRT-560p.cfg"|' \
+			"${RETROARCH_PATH}/.retroarch/retroarch.cfg"
 		sync
 	else
-		cp "${RETROARCH_PATH}"/retroarch.plus "${RETROARCH_PATH}"/retroarch
-		sed -i 's|^video_fullscreen_x = "752"$|video_fullscreen_x = "640"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_fullscreen_y = "560"$|video_fullscreen_y = "480"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_windowed_position_width = "752"$|video_windowed_position_width = "640"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_windowed_position_height = "560"$|video_windowed_position_height = "480"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_window_auto_width_max = "752"$|video_window_auto_width_max = "640"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^video_window_auto_height_max = "560"$|video_window_auto_height_max = "480"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^custom_viewport_width = "752"$|custom_viewport_width = "640"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^custom_viewport_height = "560"$|custom_viewport_height = "480"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
-		sed -i 's|^input_overlay = ":/.retroarch/overlay/CTR/Perfect_CRT-560p.cfg"$|input_overlay = ":/.retroarch/overlay/CTR/Perfect_CRT-240p.cfg"|' "${RETROARCH_PATH}/.retroarch/retroarch.cfg"
+		install_retroarch "${RETROARCH_PATH}"/retroarch.plus
+		sed -i \
+			-e 's|^video_fullscreen_x = "752"$|video_fullscreen_x = "640"|' \
+			-e 's|^video_fullscreen_y = "560"$|video_fullscreen_y = "480"|' \
+			-e 's|^video_windowed_position_width = "752"$|video_windowed_position_width = "640"|' \
+			-e 's|^video_windowed_position_height = "560"$|video_windowed_position_height = "480"|' \
+			-e 's|^video_window_auto_width_max = "752"$|video_window_auto_width_max = "640"|' \
+			-e 's|^video_window_auto_height_max = "560"$|video_window_auto_height_max = "480"|' \
+			-e 's|^custom_viewport_width = "752"$|custom_viewport_width = "640"|' \
+			-e 's|^custom_viewport_height = "560"$|custom_viewport_height = "480"|' \
+			-e 's|^input_overlay = ":/.retroarch/overlay/CTR/Perfect_CRT-560p.cfg"$|input_overlay = ":/.retroarch/overlay/CTR/Perfect_CRT-240p.cfg"|' \
+			"${RETROARCH_PATH}/.retroarch/retroarch.cfg"
 		sync
 	fi
 	
@@ -896,10 +942,17 @@ else
 	
 	if [ -f "${SDCARD_PATH}"/.simplemenu/apps/Ftp ]; then
 		mv "${SDCARD_PATH}"/.simplemenu/apps/Ftp "${SDCARD_PATH}"/.simplemenu/apps/Ftp.sh
+		NET_APPS_MOVED="shown"
 		sync
 	fi
 	if [ -f "${SDCARD_PATH}"/.simplemenu/apps/Ssh ]; then
 		mv "${SDCARD_PATH}"/.simplemenu/apps/Ssh "${SDCARD_PATH}"/.simplemenu/apps/Ssh.sh
+		NET_APPS_MOVED="shown"
+		sync
+	fi
+	if [ -f "${SDCARD_PATH}"/.simplemenu/apps/Mirror ]; then
+		mv "${SDCARD_PATH}"/.simplemenu/apps/Mirror "${SDCARD_PATH}"/.simplemenu/apps/Mirror.sh
+		NET_APPS_MOVED="shown"
 		sync
 	fi
 fi
@@ -1028,8 +1081,12 @@ if [ -d "$FUSEE/fuse" ]; then
 	sync
 fi
 
-# Detect if networks app was the last app and erese this from SM if is the model MM.
-if [ "$MODEL" == "MM" ]; then
+# SimpleMenu cursor in the Apps section when the network apps are hidden or shown.
+# Apps has 16 entries on models with wifi and 13 without (Ftp, Mirror and Ssh hidden).
+# On the boot where the apps are hidden or shown again (SD moved to another model) the
+# saved cursor is moved to the same app; on MM an index past the end is always fixed.
+LAST="${SDCARD_PATH}/.simplemenu/last_state.sav"
+if [ -f "$LAST" ] && { [ "$MODEL" == "MM" ] || [ -n "$NET_APPS_MOVED" ]; }; then
 	if [ -f "${SDCARD_PATH}/.simplemenu/alphabetic_section" ]; then
 		ACTIVE="alphabetic"
 	elif [ -f "${SDCARD_PATH}/.simplemenu/systems_section" ]; then
@@ -1037,43 +1094,60 @@ if [ "$MODEL" == "MM" ]; then
 	else
 		ACTIVE="systems"
 	fi
-
-	LAST="${SDCARD_PATH}/.simplemenu/last_state.sav"
-	
 	case "$ACTIVE" in
-
-	alphabetic)
-		sed -i '
-		s/^1;2;0;14;14;/1;2;0;12;12;/
-		s/^1;2;1;6;14;/1;2;1;4;12;/
-		s/^1;2;1;2;14;/1;2;1;0;12;/
-		s/^1;2;1;1;14;/1;2;1;0;12;/
-		s/^1;2;1;0;14;/1;2;1;0;12;/
-		
-		s/^0;2;0;14;14;/0;2;0;12;12;/
-		s/^0;2;1;6;14;/0;2;1;4;12;/
-		s/^0;2;1;2;14;/0;2;1;0;12;/
-		s/^0;2;1;1;14;/0;2;1;0;12;/
-		s/^0;2;1;0;14;/0;2;1;0;12;/
-		' "$LAST"
-	;;
-
-	systems)
-		sed -i '
-		s/^1;0;0;14;14;/1;0;0;12;12;/
-		s/^1;0;1;6;14;/1;0;1;4;12;/
-		s/^1;0;1;2;14;/1;0;1;0;12;/
-		s/^1;0;1;1;14;/1;0;1;0;12;/
-		s/^1;0;1;0;14;/1;0;1;0;12;/
-		
-		s/^0;0;0;14;14;/0;0;0;12;12;/
-		s/^0;0;1;6;14;/0;0;1;4;12;/
-		s/^0;0;1;2;14;/0;0;1;0;12;/
-		s/^0;0;1;1;14;/0;0;1;0;12;/
-		s/^0;0;1;0;14;/0;0;1;0;12;/
-		' "$LAST"
-	;;
+	alphabetic) APPS_SECTION=2 ;;
+	*) APPS_SECTION=0 ;;
 	esac
+
+	# entries per page of the active theme (themes sorted ignoring case, as SimpleMenu
+	# does; line 6 of last_state.sav = theme number, line 3 = fullscreen mode)
+	apps_per_page() {
+		THEME_N=$(sed -n 6p "$LAST" | tr -dc '0-9')
+		FULL=$(sed -n 3p "$LAST" | tr -dc '0-9')
+		THEME=$(ls "${SDCARD_PATH}"/.simplemenu/themes/640x480 2>/dev/null | awk '{print tolower($0) "\t" $0}' | LC_ALL=C sort | cut -f2 | sed -n "$((THEME_N + 1))p")
+		INI="${SDCARD_PATH}/.simplemenu/themes/640x480/$THEME/theme.ini"
+		KEY="items"
+		[ "$FULL" == "1" ] && KEY="items_in_fullscreen_mode"
+		[ -n "$THEME" ] && [ -f "$INI" ] && sed -n "s/^$KEY *= *\([0-9][0-9]*\).*/\1/p" "$INI" | head -1
+	}
+
+	# Move the cursor of the Apps section of the active group (lines
+	# active;section;page;entry_in_page;real_index;returnTo, one block per group, each
+	# starting at section 0; line 8 = active group). $1 = hidden or shown.
+	# Positions in the 13-entry list where the network apps go back in: Ftp before Gmu
+	# (5), Mirror before Music selector (7), Ssh before System Info (10).
+	move_apps_cursor() {
+		awk -F';' -v OFS=';' -v dir="$1" -v sec="$APPS_SECTION" -v per="$(apps_per_page)" '
+		NR == 8 { grp = $1 + 0 }
+		NR <= 10 { print; next }
+		{
+			if ($2 + 0 == 0) g++
+			if (g - 1 == grp && $2 + 0 == sec + 0) {
+				r = $5 + 0
+				if (dir == "shown" && r < 13) r += (r >= 5) + (r >= 7) + (r >= 10)
+				if (dir == "hidden" && r < 16) r -= (r > 5) + (r > 8) + (r > 12)
+				if (r > 15) r = 15
+				p = per + 0
+				if (p <= 0 && $3 + 0 > 0) p = int(($5 - $4) / $3)
+				if (p <= 0) p = 16
+				$3 = int(r / p); $4 = r % p; $5 = r
+			}
+			print
+		}' "$LAST" > "$LAST.tmp" && mv "$LAST.tmp" "$LAST"
+	}
+
+	# safety net on MM: an index past the end (13-15) goes to the last entry (12),
+	# keeping the page layout of each theme (8, 12, 13, 14 or 15+ entries per page)
+	fix_apps_cursor() {
+		sed -i -r '
+		s/^([01]);'"$1"';0;(13;13|14;14|15;15);/\1;'"$1"';0;12;12;/
+		s/^([01]);'"$1"';1;(5;13|6;14|7;15);/\1;'"$1"';1;4;12;/
+		s/^([01]);'"$1"';1;(0;13|1;13|0;14|1;14|2;14|0;15|1;15|2;15|3;15);/\1;'"$1"';1;0;12;/
+		' "$LAST"
+	}
+
+	[ -n "$NET_APPS_MOVED" ] && move_apps_cursor "$NET_APPS_MOVED"
+	[ "$MODEL" == "MM" ] && fix_apps_cursor "$APPS_SECTION"
 	sync
 fi
 
@@ -1126,7 +1200,7 @@ if [ -f "${SDCARD_PATH}"/App/Clock/time.txt ]; then
 else
 	touch "${SDCARD_PATH}"/App/Clock/time.txt
 	hwclock -w
-	date -s "2025-11-01 10:00:00"
+	date -s "2026-11-01 10:00:00"
 	localtime=$(date +"%Y-%m-%d %T")
 	echo "$localtime" > "${SDCARD_PATH}"/App/Clock/time.txt
 fi

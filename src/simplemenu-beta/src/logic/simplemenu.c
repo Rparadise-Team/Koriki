@@ -18,6 +18,7 @@
 #include "../headers/string_utils.h"
 #include "../headers/system_logic.h"
 #include "../headers/utils.h"
+#include "../headers/menu_colors.h"
 
 
 void initializeGlobals() {
@@ -46,6 +47,7 @@ void initializeGlobals() {
 		loadConfiguration4();
     }
 	loadConfiguration5();
+	loadMenuColors();	/* menucolors.sav, before anything is drawn */
     #endif
 }
 
@@ -57,8 +59,43 @@ void resetFrameBuffer () {
 	logMessage("INFO","resetFrameBuffer","Reset Framebuffer");
 }
 
-void critical_error_handler()
+#if defined MIYOOMINI
+#include <ucontext.h>
+#include <fcntl.h>
+/* where it crashed, to /tmp/simplemenu_crash.txt (async-signal-safe writes) */
+static void writeHex(int fd, const char *label, unsigned long v) {
+	char b[32]; int n = 0;
+	while (*label) b[n++] = *label++;
+	for (int i = 28; i >= 0; i -= 4) b[n++] = "0123456789abcdef"[(v >> i) & 15];
+	b[n++] = '\n';
+	write(fd, b, n);
+}
+
+static void dumpCrash(int sig, void *uc) {
+	int fd = open("/tmp/simplemenu_crash.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0)
+		return;
+	writeHex(fd, "signal ", sig);
+	if (uc) {
+		mcontext_t *m = &((ucontext_t *)uc)->uc_mcontext;
+		writeHex(fd, "pc ", m->arm_pc);
+		writeHex(fd, "lr ", m->arm_lr);
+		writeHex(fd, "sp ", m->arm_sp);
+		writeHex(fd, "fault ", m->fault_address);
+		unsigned long *sp = (unsigned long *)m->arm_sp;
+		for (int i = 0; i < 64; i++)
+			writeHex(fd, "  ", sp[i]);
+	}
+	close(fd);
+}
+#endif
+
+void critical_error_handler(int sig, siginfo_t *si, void *uc)
 {
+	(void)si;
+#if defined MIYOOMINI
+	dumpCrash(sig, uc);
+#endif
 	logMessage("ERROR","critical_error_handler","Nice, a critical error!!!");
 	closeLogFile();
 	char command[100];
@@ -106,6 +143,11 @@ void initialSetup(int w, int h) {
 	createThemesInHomeIfTheyDontExist();
 	checkThemes();
 	loadLastState();
+	// saved theme no longer there (a theme folder was deleted): use the first
+	// one instead of crashing on themes[activeTheme] at every boot
+	if (activeTheme < 0 || activeTheme >= themeCounter) {
+		activeTheme = 0;
+	}
     #if defined MIYOOMINI
     #else
 	char temp[100];
@@ -134,8 +176,16 @@ void initialSetup2() {
 	loadTheme(temp);
 	logMessage("INFO","initialSetup2","Loading section groups");
 	loadSectionGroups();
+	// saved group no longer there: first group
+	if (activeGroup < 0 || activeGroup >= sectionGroupCounter) {
+		activeGroup = 0;
+	}
 	logMessage("INFO","initialSetup2","Loading sections");
 	int sectionCount=loadSections(sectionGroups[activeGroup].groupPath);
+	// saved section no longer there: first section
+	if (currentSectionNumber < 0 || currentSectionNumber >= menuSectionCounter) {
+		currentSectionNumber = 0;
+	}
 	logMessage("INFO","initialSetup2","Loading favorites");
 	loadFavorites();
 	currentMode=3;
@@ -180,6 +230,7 @@ int isSettingsState(int state) {
                 case HELP_SCREEN_2:
 #if defined MIYOOMINI
                 case SCREEN_SETTINGS:
+                case MENU_COLORS_SETTINGS:
 #endif
                         return 1;
                 default:
@@ -259,6 +310,9 @@ void processEvents() {
 #if defined MIYOOMINI
                     case SCREEN_SETTINGS:
                         performScreenSettingsChoosingAction();
+                        break;
+                    case MENU_COLORS_SETTINGS:
+                        performMenuColorsChoosingAction();
                         break;
 #endif
 				}
@@ -347,10 +401,14 @@ void processEvents() {
 #else
 	int main() {
 #endif
+#if defined MIYOOMINI
+	closeInheritedFds();
+#endif
 	logMessage("INFO","main","Setup 1");
 #ifdef TARGET_PC
 	initialSetup(atoi(argv[1]), atoi(argv[2]));
 #elif defined MIYOOMINI
+	resetVirtualTerminals();
 	initialSetup(640,480);
 #else
 	initialSetup(320,240);
@@ -386,6 +444,11 @@ while(running) {
 			refreshRequest=0;
 			refreshScreen();
 		}
+#if defined MIYOOMINI
+		else {
+			clockTick();	// colon blink / new minute: repaints only the clock
+		}
+#endif
 		if(refreshName) {	// titles too long need refresh to scroll
 			refreshCounter++;
 			if(refreshCounter>10) {

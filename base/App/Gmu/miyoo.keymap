@@ -29,8 +29,9 @@ Help=Mod+Up
 ProgramInfo=Mod+A
 ProgramInfoOkay=A
 # File browser mappings:
-#FileBrowserDirUp=Left
-#FileBrowserChDir=Right
+# Left/Right: up / enter a directory or a multi-track file (NSF, GBS, ...)
+FileBrowserDirUp=Left
+FileBrowserChDir=Right
 
 FileBrowserPlayFile=B
 FileBrowserAddFileToPlaylistOrChDir=A

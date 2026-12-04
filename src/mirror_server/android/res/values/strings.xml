@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Koriki Mirror</string>
+    <string name="title">Koriki Mirror</string>
+    <string name="hint">Start Apps → Mirror on the console, then choose it here.</string>
+    <string name="last">Connect to %1$s</string>
+    <string name="search">Search for consoles</string>
+    <string name="searching">Searching %1$s.x… (%2$d/254)</string>
+    <string name="found_none">No console found. Is the Mirror service running?</string>
+    <string name="found">Found: %1$d</string>
+    <string name="no_network">No network connection</string>
+    <string name="manual">Console address</string>
+    <string name="connect">Connect</string>
+    <string name="connecting">Connecting to %1$s…</string>
+    <string name="reconnecting">Reconnecting to %1$s…</string>
+    <string name="mode_fit">Scaling: fill the screen</string>
+    <string name="mode_int">Scaling: whole multiple</string>
+    <string name="keys">OK: change scaling · Back: choose console</string>
+</resources>

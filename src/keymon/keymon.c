@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <unistd.h>
@@ -15,6 +16,7 @@
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <poll.h>
 #include <SDL/SDL.h>
 #include "cJSON.h"
@@ -109,6 +111,9 @@ typedef struct SettingsCache {
 } SettingsCache;
 
 static SettingsCache sc = {0};
+/* system.json changed but could not be read: keep showing the old values,
+ * but do not publish the old tree over a file we have not seen */
+static int settings_unreadable = 0;
 
 /* ------------------------------------------------------------------------- */
 /*                          CPU CONFIG / GOVERNOR                            */
@@ -220,7 +225,10 @@ static void set_cpuclock(int clock) {
     p16[0x2B0] = 0x0001;
     p16[0x2B2] |= 0x1000;
     p16[0x2A8] = 0x0001;
-    while( !(p16[0x2BA]&1) );
+    {   /* espera a que el PLL fije la frecuencia, sin colgarse si no responde */
+        uint32_t spins = 0;
+        while (!(p16[0x2BA] & 1) && ++spins < 10000000u);
+    }
     p16[0x2A0] = lpf&0xFFFF;
     p16[0x2A2] = lpf>>16;
 
@@ -387,10 +395,10 @@ char* load_file(char const* path) {
         fseek(f, 0, SEEK_SET);
         buffer = (char*) malloc((length+1)*sizeof(char));
         if (buffer) {
-            fread(buffer, sizeof(char), length, f);
+            size_t n = fread(buffer, sizeof(char), length, f);
+            buffer[n] = '\0';
         }
         fclose(f);
-        buffer[length] = '\0';
     }
     return buffer;
 }
@@ -406,36 +414,46 @@ void loadSettingsCache(void) {
     initializeSettingsFile();
 
     static time_t last_mtime = 0;
+    static off_t last_size = -1;
+    static ino_t last_ino = 0;
 
     struct stat st;
     if (stat(cached_settings_file, &st) != 0) {
+        settings_unreadable = sc.loaded;
         return;
     }
 
-    /* Si está cargado y NO ha cambiado el fichero, no hacemos nada */
-    if (sc.loaded && st.st_mtime == last_mtime) {
+    /* Si está cargado y NO ha cambiado el fichero, no hacemos nada.
+     * mtime only has 1-2 s resolution: size and inode (a new inode on every
+     * rename-based save) catch changes made within the same second. */
+    if (sc.loaded && st.st_mtime == last_mtime && st.st_size == last_size && st.st_ino == last_ino) {
         return;
     }
 
-    /* Si ha cambiado, actualizamos */
-    last_mtime = st.st_mtime;
-
-    /* limpiar JSON previo si existía */
-    if (root_json) {
-        cJSON_Delete(root_json);
-        root_json = NULL;
-    }
-
-    /* recargar fichero */
+    /* recargar fichero; si no se puede leer o no es JSON válido se mantiene
+     * el árbol anterior y se reintenta en la siguiente llamada */
     char *body = load_file(cached_settings_file);
-    if (!body)
+    if (!body) {
+        settings_unreadable = sc.loaded;
         return;
+    }
 
-    root_json = cJSON_Parse(body);
+    cJSON *parsed = cJSON_Parse(body);
     free(body);
 
-    if (!root_json)
+    if (!cJSON_IsObject(parsed)) {
+        cJSON_Delete(parsed);
+        settings_unreadable = sc.loaded;
         return;
+    }
+    settings_unreadable = 0;
+
+    if (root_json)
+        cJSON_Delete(root_json);
+    root_json = parsed;
+    last_mtime = st.st_mtime;
+    last_size = st.st_size;
+    last_ino = st.st_ino;
 
     /* cargar datos nuevos en la cache */
     #define LOAD_INT(key, target)                     \
@@ -455,9 +473,23 @@ void loadSettingsCache(void) {
     sc.dirty = 0;
 }
 
+/* Replace a number in system.json, or add it if the key is missing
+ * (cJSON_ReplaceItemInObject fails and leaks the new item in that case). */
+static void setSettingsNumber(const char *key, int value) {
+    cJSON *item = cJSON_GetObjectItem(root_json, key);
+    if (item && cJSON_IsNumber(item)) {
+        if (item->valueint != value)
+            cJSON_SetNumberValue(item, value);
+    } else if (item) {
+        cJSON_ReplaceItemInObject(root_json, key, cJSON_CreateNumber(value));
+    } else {
+        cJSON_AddNumberToObject(root_json, key, value);
+    }
+}
+
 void saveSettingsCache(void) {
-    if (!sc.loaded || !sc.dirty)
-        return;
+    if (!sc.loaded || !sc.dirty || settings_unreadable)
+        return;   /* pending changes stay dirty */
 
     sc.dirty = 0;
 
@@ -465,20 +497,31 @@ void saveSettingsCache(void) {
         return;
 
     /* actualizar solo los campos modificados */
-    cJSON_ReplaceItemInObject(root_json, "vol",        cJSON_CreateNumber(sc.vol));
-    cJSON_ReplaceItemInObject(root_json, "mute",       cJSON_CreateNumber(sc.mute));
-    cJSON_ReplaceItemInObject(root_json, "brightness", cJSON_CreateNumber(sc.brightness));
-    cJSON_ReplaceItemInObject(root_json, "hibernate",  cJSON_CreateNumber(sc.hibernate));
-    cJSON_ReplaceItemInObject(root_json, "wifi",       cJSON_CreateNumber(sc.wifi));
-    cJSON_ReplaceItemInObject(root_json, "audiofix",   cJSON_CreateNumber(sc.audiofix));
+    setSettingsNumber("vol",        sc.vol);
+    setSettingsNumber("mute",       sc.mute);
+    setSettingsNumber("brightness", sc.brightness);
+    setSettingsNumber("hibernate",  sc.hibernate);
+    setSettingsNumber("wifi",       sc.wifi);
+    setSettingsNumber("audiofix",   sc.audiofix);
 
-    /* guardar el JSON completo con todos los demás campos intactos */
+    /* guardar el JSON completo con todos los demás campos intactos.
+     * Se escribe a un temporal y se renombra: quien lea el fichero a la vez
+     * (SimpleMenu, RetroArch) ve el JSON viejo o el nuevo, nunca uno a medias,
+     * y un fallo de escritura no deja el fichero vacío. */
     char *text = cJSON_Print(root_json);
     if (text) {
-        FILE *fp = fopen(cached_settings_file, "w");
+        char tmp[PATH_MAX];
+        snprintf(tmp, sizeof(tmp), "%s.tmp", cached_settings_file);
+        FILE *fp = fopen(tmp, "w");
         if (fp) {
-            fputs(text, fp);
-            fclose(fp);
+            int ok = (fputs(text, fp) >= 0);
+            if (fclose(fp) != 0) ok = 0;
+            if (!ok || rename(tmp, cached_settings_file) != 0) {
+                unlink(tmp);
+                sc.dirty = 1;   /* se reintenta en el próximo guardado */
+            }
+        } else {
+            sc.dirty = 1;
         }
         free(text);
     }
@@ -580,12 +623,28 @@ int isPico8Running(void)      { return isProcessRunning("pico8_dyn"); }
 int isKeytesterRunning(void)  { return isProcessRunning("keytester_launcher"); }
 int isSimpleMenuRunning(void) { return isProcessRunning("simplemenu"); }
 
+int isOpenmsxRunning(void)    { return isProcessRunning("openmsx"); }
+int isZesaruxRunning(void)    { return isProcessRunning("zesarux"); }
+
 int isDukemRunning(void) {
     const char *dukems[] = {"rednukem", "eduke32", "nblood", "voidsw"};
     for (unsigned int i = 0; i < sizeof(dukems) / sizeof(dukems[0]); i++) {
         if (isProcessRunning(dukems[i])) return 1;
     }
     return 0;
+}
+
+/* MENU actua de modificador en simplemenu, RetroArch, Duke y Pico-8; en el
+   resto de apps lo hace SELECT. Solo se buscan procesos (pgrep) si hay
+   MENU o SELECT pulsado, no en cada pulsacion de L/R/L2/R2. */
+static int isMenuModifierApp(void) {
+    return isSimpleMenuRunning() || isRetroarchRunning() ||
+           isDukemRunning() || isPico8Running();
+}
+
+static int modifierHeld(uint32_t menu_pressed, uint32_t select_pressed) {
+    if (!menu_pressed && !select_pressed) return 0;
+    return isMenuModifierApp() ? (menu_pressed != 0) : (select_pressed != 0);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -663,12 +722,16 @@ int setVolumeRaw(int volume, int add, int tiny) {
         sprintf(command, "tinymix set 6 %d", tinyvol);
         system(command);
     }
-	
-	if (add == 3 && vol < 23) vol++;
+
+    if (add == 3 && vol < 23) vol++;
     if (add == -3 && vol > 0) vol--;
 
     if (add != 0) {
         int oldmute = mute;
+        /* Key held at the limit: the hardware steps above and the mute
+         * correction below still run, but system.json is only rewritten
+         * when vol or mute really change (not on every autorepeat) */
+        int changed = (vol != sc.vol) || (sc.mute != (vol == 0));
         sc.vol = vol;
         if (vol == 0) {
             sc.mute = 1;
@@ -678,8 +741,10 @@ int setVolumeRaw(int volume, int add, int tiny) {
             sc.mute = 0;
             mute = 0;
         }
-        sc.dirty = 1;
-        saveSettingsCache();
+        if (changed || sc.dirty) {   /* sc.dirty: an earlier save failed, retry */
+            sc.dirty = 1;
+            saveSettingsCache();
+        }
         if (mute != oldmute) {
             setmute(mute);
         }
@@ -731,7 +796,6 @@ int getVolume() {
                 recent_volume = ((vol * 3) - 60);
                 buf2[1] = recent_volume;
                 ioctl(fd, MI_AO_SETVOLUME, buf1);
-                close(fd);
             }
         } else if (audiofix == 0) {
             if (fd >= 0) {
@@ -741,7 +805,6 @@ int getVolume() {
                 recent_volume = ((vol * 3) - 60);
                 buf2[1] = recent_volume;
                 ioctl(fd, MI_AO_SETVOLUME, buf1);
-                close(fd);
             }
 
             char command[100];
@@ -756,7 +819,6 @@ int getVolume() {
                 int buf2[] = {0, 0};
                 uint64_t buf1[] = {sizeof(buf2), (uintptr_t)buf2};
                 ioctl(fd, MI_AO_SETMUTE, buf1);
-                close(fd);
             }
         }
     } else if (mute == 1) {
@@ -764,9 +826,9 @@ int getVolume() {
             int buf2[] = {0, 1};
             uint64_t buf1[] = {sizeof(buf2), (uintptr_t)buf2};
             ioctl(fd, MI_AO_SETMUTE, buf1);
-            close(fd);
         }
     }
+    if (fd >= 0) close(fd);   /* single close: the unmute above used to run on an already closed fd */
 
     return vol;
 }
@@ -888,7 +950,7 @@ void modifyBrightness(int inc) {
     if (inc == 1 && brightness < BRIMAX) brightness++;
     if (inc == -1 && brightness > BRIMIN) brightness--;
 
-    if (inc != 0) {
+    if (inc != 0 && brightness != sc.brightness) {
         sc.brightness = brightness;
         sc.dirty = 1;
         saveSettingsCache();
@@ -912,6 +974,8 @@ void modifyBrightness(int inc) {
 
 void sethibernate(int hibernate) {
     loadSettingsCache();
+    if (sc.hibernate == hibernate)
+        return;
     sc.hibernate = hibernate;
     sc.dirty = 1;
     saveSettingsCache();
@@ -927,7 +991,8 @@ void stopOrContinueProcesses(int value) {
     const char *exceptions_base[] = {
         "batmon", "keymon", "init", "gmu.bin", "gme_player", "sh",
         "retroarch", "OpenBOR", "drastic", "fbneo",
-        "pico8_dyn", "simplemenu", "pcsx", "keytester_launcher",
+        "pico8_dyn", "simplemenu", "pcsx",
+        "openmsx", "zesarux",
         "shutdown", "_shutdown", "nohup", "killall",
         "pkill", "umount", "cpuclock", "hwclock", "tinymix",
         "swapoff", "sync", "reboot", "poweroff"
@@ -951,8 +1016,6 @@ void stopOrContinueProcesses(int value) {
         exceptions = exceptions_base;
         exceptions_count = sizeof(exceptions_base) / sizeof(exceptions_base[0]);
     }
-
-    const char *cmdType = (value == 0) ? "STOP" : "CONT";
 
     DIR *dir;
     struct dirent *ent;
@@ -978,9 +1041,7 @@ void stopOrContinueProcesses(int value) {
                         }
 
                         if (!shouldSkip) {
-                            char stopCmd[128];
-                            snprintf(stopCmd, sizeof(stopCmd), "kill -%s %d", cmdType, pid);
-                            system(stopCmd);
+                            kill(pid, value == 0 ? SIGSTOP : SIGCONT);
                         }
                     }
                     fclose(cmdline_file);
@@ -1021,8 +1082,44 @@ void wifiReconnectIfNeeded() {
 
     system("wpa_supplicant -B -D nl80211 -i wlan0 -c /appconfigs/wpa_supplicant.conf");
     usleep(500000);
-    system("udhcpc -i wlan0 -s /etc/init.d/udhcpc.script &");
+    /* only one udhcpc: the one paused at sleep does not notice that wlan0 came
+       back (no IP until its next renewal), so close it and start a new one,
+       as the WiFi app does (pkill -9 udhcpc) */
+    system("pkill -9 udhcpc; udhcpc -i wlan0 -s /etc/init.d/udhcpc.script &");
     usleep(1000000);
+}
+
+/* WiFi on wake-up in a child process, so keymon keeps answering the buttons
+   during its waits (same steps and times: wifiOn + wifiReconnectIfNeeded). */
+static pid_t wifi_pid = -1;
+
+static void wifiReapBackground(void) {
+    if (wifi_pid > 0 && waitpid(wifi_pid, NULL, WNOHANG) == wifi_pid)
+        wifi_pid = -1;
+}
+
+/* Before sleeping again: let a reconnection in progress finish first */
+static void wifiWaitBackground(void) {
+    if (wifi_pid > 0) {
+        waitpid(wifi_pid, NULL, 0);
+        wifi_pid = -1;
+    }
+}
+
+static void wifiResumeBackground(void) {
+    wifiWaitBackground();
+    pid_t pid = fork();
+    if (pid == 0) {
+        wifiOn();
+        wifiReconnectIfNeeded();
+        _exit(0);
+    } else if (pid > 0) {
+        wifi_pid = pid;
+    } else {
+        /* fork failed: same as before, in keymon itself */
+        wifiOn();
+        wifiReconnectIfNeeded();
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1056,8 +1153,12 @@ void display_setScreen(int value) {
             system("pkill -STOP pico8_dyn");
         }
 
-        if (isKeytesterRunning() == 1) {
-            system("pkill -STOP keytester_launcher");
+        if (isOpenmsxRunning() == 1) {
+            system("pkill -STOP openmsx");
+        }
+
+        if (isZesaruxRunning() == 1) {
+            system("pkill -STOP zesarux");
         }
 
         if (isSimpleMenuRunning() == 1) {
@@ -1151,8 +1252,12 @@ void display_setScreen(int value) {
             system("pkill -CONT pico8_dyn");
         }
 
-        if (isKeytesterRunning() == 1) {
-            system("pkill -CONT keytester_launcher");
+        if (isOpenmsxRunning() == 1) {
+            system("pkill -CONT openmsx");
+        }
+
+        if (isZesaruxRunning() == 1) {
+            system("pkill -CONT zesarux");
         }
 
         if (isSimpleMenuRunning() == 1) {
@@ -1177,10 +1282,6 @@ void killRetroArch() {
                 usleep(2000000);
                 if (kill(retroarch_pid, 0) == 0) {
                     kill(retroarch_pid, SIGKILL);
-                    usleep(1000000);
-                    if (isProcessRunning("simplemenu")){
-                        system("pkill -INT simplemenu");
-                    }
                 }
             }
         }
@@ -1219,10 +1320,25 @@ void setcpu_optimized(int cpu) {
             set_cpuclock(1400000);
         }
 
-        if (isFBNeoRunning() == 1) {
+        if (isFBNeoRunning() == 1 || isOpenmsxRunning() == 1) {
             current_cpu_freq = 1400000;
             set_cpugovernor_optimized(USERSPACE);
             set_cpuclock(1400000);
+        }
+
+        // ZEsarUX: same clock as its launch.sh (App/zesarux/cpu.txt, default 1600 MHz:
+        // the Next needs it to keep 50 fps)
+        if (isZesaruxRunning() == 1) {
+            int speed = 1600;
+            FILE *fc = fopen("/mnt/SDCARD/App/zesarux/cpu.txt", "r");
+            if (fc) {
+                int v;
+                if (fscanf(fc, "%d", &v) == 1 && v >= 400 && v <= 1600) speed = v;
+                fclose(fc);
+            }
+            current_cpu_freq = speed * 1000;
+            set_cpugovernor_optimized(USERSPACE);
+            set_cpuclock(current_cpu_freq);
         }
 
         if (isPico8Running() == 1) {
@@ -1304,7 +1420,7 @@ int main (int argc, char *argv[]) {
 	
 	if (access("/sys/devices/soc0/soc/soc:hall-mh248", F_OK) == 0) {
         int head = open("/sys/class/gpio/gpio45/value", O_RDONLY);
-        char headmode;
+        char headmode = '1';   /* si no se puede leer: sin auriculares */
 
         if (head >= 0) {
             read(head, &headmode, 1);
@@ -1354,6 +1470,7 @@ int main (int argc, char *argv[]) {
     while (1) {
         int poll_timeout = (sleep == 1 && is_music_playing == 1) ? 1000 : 500;
         int poll_ret = poll(&pfd, 1, poll_timeout);
+        wifiReapBackground();
 
         if (poll_ret > 0 && (pfd.revents & POLLIN)) {
             n = read(input_fd, &ev, sizeof(ev));
@@ -1370,6 +1487,7 @@ int main (int argc, char *argv[]) {
                 case BUTTON_POWER:
                     if (val == PRESSED) {
                         power_pressed = val;
+                        repeat_power = 0;   /* each press counts its own repeats (long press = shutdown) */
                     } else if (val == RELEASED && power_pressed) {
                         if (isKeytesterRunning() == 0) {
 							int tapeValue = 0;
@@ -1386,22 +1504,21 @@ int main (int argc, char *argv[]) {
                 			}
 
 							if (sleep == 0) {
+								/* a WiFi reconnection still running finishes before anything is paused */
+								wifiWaitBackground();
 								
 								active_tape_mode = tapeValue;
 								system("touch /mnt/SDCARD/.simplemenu/sleep; sync");
                         
                         		if (tapeValue == 2 || tapeValue == 3) {
                             		sleep_start_time = time(NULL);
-									system("sed -i 's/^savestate_auto_save.*/savestate_auto_save = \"true\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
-                            		system("sed -i 's/^savestate_auto_load.*/savestate_auto_load = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
+									system("sed -i -e 's/^savestate_auto_save.*/savestate_auto_save = \"true\"/' -e 's/^savestate_auto_load.*/savestate_auto_load = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
                         		} else if (tapeValue == 4 || tapeValue == 5) {
                             		sleep_start_time = time(NULL);
-									system("sed -i 's/^savestate_auto_save.*/savestate_auto_save = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
-                            		system("sed -i 's/^savestate_auto_load.*/savestate_auto_load = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
+									system("sed -i -e 's/^savestate_auto_save.*/savestate_auto_save = \"false\"/' -e 's/^savestate_auto_load.*/savestate_auto_load = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
                         		} else {
                             		sleep_start_time = 0;
-									system("sed -i 's/^savestate_auto_save.*/savestate_auto_save = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
-                            		system("sed -i 's/^savestate_auto_load.*/savestate_auto_load = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
+									system("sed -i -e 's/^savestate_auto_save.*/savestate_auto_save = \"false\"/' -e 's/^savestate_auto_load.*/savestate_auto_load = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
                         		}
 								
                                 display_setScreen(0);
@@ -1434,7 +1551,7 @@ int main (int argc, char *argv[]) {
                                 			setcpu_optimized(3);
                             			} else if (isPcsxRunning() == 1) {
                                 			setcpu_optimized(3);
-                            			} else if (isFBNeoRunning() == 1) {
+                            			} else if (isFBNeoRunning() == 1 || isOpenmsxRunning() == 1 || isZesaruxRunning() == 1) {
                                 			setcpu_optimized(3);
                             			} else if (isPico8Running() == 1) {
                                 			setcpu_optimized(3);
@@ -1456,15 +1573,16 @@ int main (int argc, char *argv[]) {
                                 setmute(0);
                                 sethibernate(0);
                                 setcpu_optimized(0);
-                                if (!mmModel && wifi_was_enabled_before_sleep && !isGMURunning()) {
-                                    wifiOn();
-                                    wifiReconnectIfNeeded();
-                                }
                                 if (!isGMERunning() && !isGMURunning()) {
                                     getVolume();
                                 }
 
                                 display_setScreen(1);
+
+                                /* WiFi after the screen is back on, in the background (same steps and waits) */
+                                if (!mmModel && wifi_was_enabled_before_sleep && !isGMURunning()) {
+                                    wifiResumeBackground();
+                                }
                                 power_pressed = 0;
                                 repeat_power = 0;
                                 sleep = 0;
@@ -1492,16 +1610,9 @@ int main (int argc, char *argv[]) {
                         repeat = 0;
                     }
 
-                    if (isSimpleMenuRunning() == 1 || isRetroarchRunning() == 1 || isDukemRunning() == 1 || isPico8Running() == 1) {
-                        if (val == PRESSED && menu_pressed) {
-                            modifyBrightness(1);
-                            osd_show(OSD_BRIGHTNESS);
-                        }
-                    } else {
-                        if (val == PRESSED && Select_pressed) {
-                            modifyBrightness(1);
-                            osd_show(OSD_BRIGHTNESS);
-                        }
+                    if (val == PRESSED && modifierHeld(menu_pressed, Select_pressed)) {
+                        modifyBrightness(1);
+                        osd_show(OSD_BRIGHTNESS);
                     }
                     break;
 
@@ -1513,16 +1624,9 @@ int main (int argc, char *argv[]) {
                         repeat = 0;
                     }
 
-                    if (isSimpleMenuRunning() == 1 || isRetroarchRunning() == 1 || isDukemRunning() == 1 || isPico8Running() == 1) {
-                        if (val == PRESSED && menu_pressed) {
-                            modifyBrightness(-1);
-                            osd_show(OSD_BRIGHTNESS);
-                        }
-                    } else {
-                        if (val == PRESSED && Select_pressed) {
-                            modifyBrightness(-1);
-                            osd_show(OSD_BRIGHTNESS);
-                        }
+                    if (val == PRESSED && modifierHeld(menu_pressed, Select_pressed)) {
+                        modifyBrightness(-1);
+                        osd_show(OSD_BRIGHTNESS);
                     }
                     break;
 
@@ -1535,22 +1639,12 @@ int main (int argc, char *argv[]) {
                             repeat = 0;
                         }
 
-                        if (isSimpleMenuRunning() == 1 || isRetroarchRunning() == 1 || isDukemRunning() == 1 || isPico8Running() == 1) {
-                            if (val == PRESSED && menu_pressed) {
-                                loadSettingsCache();
-                                volume = sc.vol;
-								setVolume(volume, 1);
-                                iconvol();
-                                osd_show(OSD_VOLUME);
-                            }
-                        } else {
-                            if (val == PRESSED && Select_pressed) {
-                                loadSettingsCache();
-                                volume = sc.vol;
-                                setVolume(volume, 1);
-                                iconvol();
-                                osd_show(OSD_VOLUME);
-                            }
+                        if (val == PRESSED && modifierHeld(menu_pressed, Select_pressed)) {
+                            loadSettingsCache();
+                            volume = sc.vol;
+                            setVolume(volume, 1);
+                            iconvol();
+                            osd_show(OSD_VOLUME);
                         }
                     }
                     break;
@@ -1564,22 +1658,12 @@ int main (int argc, char *argv[]) {
                             repeat = 0;
                         }
 
-                        if (isSimpleMenuRunning() == 1 || isRetroarchRunning() == 1 || isDukemRunning() == 1 || isPico8Running() == 1) {
-                            if (val == PRESSED && menu_pressed) {
-                                loadSettingsCache();
-                                volume = sc.vol;
-                                setVolume(volume, -1);
-                                iconvol();
-                                osd_show(OSD_VOLUME);
-                            }
-                        } else {
-                            if (val == PRESSED && Select_pressed) {
-                                loadSettingsCache();
-                                volume = sc.vol;
-                                setVolume(volume, -1);
-                                iconvol();
-                                osd_show(OSD_VOLUME);
-                            }
+                        if (val == PRESSED && modifierHeld(menu_pressed, Select_pressed)) {
+                            loadSettingsCache();
+                            volume = sc.vol;
+                            setVolume(volume, -1);
+                            iconvol();
+                            osd_show(OSD_VOLUME);
                         }
                     }
                     break;
@@ -1592,29 +1676,16 @@ int main (int argc, char *argv[]) {
                         repeat = 0;
                     }
 
-                    if (isKeytesterRunning() == 0) {
-                        if (isSimpleMenuRunning() == 1 || isRetroarchRunning() == 1 || isDukemRunning() == 1 || isPico8Running() == 1) {
-                            if (val == PRESSED && menu_pressed) {
-                                modifyBrightness(1);
-                                osd_show(OSD_BRIGHTNESS);
-                            } else if (val == PRESSED) {
-                                loadSettingsCache();
-                                volume = sc.vol;
-                                setVolume(volume, 1);
-                                iconvol();
-                                osd_show(OSD_VOLUME);
-                            }
+                    if (val == PRESSED && isKeytesterRunning() == 0) {
+                        if (modifierHeld(menu_pressed, Select_pressed)) {
+                            modifyBrightness(1);
+                            osd_show(OSD_BRIGHTNESS);
                         } else {
-                            if (val == PRESSED && Select_pressed) {
-                                modifyBrightness(1);
-                                osd_show(OSD_BRIGHTNESS);
-                            } else if (val == PRESSED) {
-                                loadSettingsCache();
-                                volume = sc.vol;
-                                setVolume(volume, 1);
-                                iconvol();
-                                osd_show(OSD_VOLUME);
-                            }
+                            loadSettingsCache();
+                            volume = sc.vol;
+                            setVolume(volume, 1);
+                            iconvol();
+                            osd_show(OSD_VOLUME);
                         }
                     }
                     break;
@@ -1627,29 +1698,16 @@ int main (int argc, char *argv[]) {
                         repeat = 0;
                     }
 
-                    if (isKeytesterRunning() == 0) {
-                        if (isSimpleMenuRunning() == 1 || isRetroarchRunning() == 1 || isDukemRunning() == 1 || isPico8Running() == 1) {
-                            if (val == PRESSED && menu_pressed) {
-                                modifyBrightness(-1);
-                                osd_show(OSD_BRIGHTNESS);
-                            } else if (val == PRESSED) {
-                                loadSettingsCache();
-                                volume = sc.vol;
-                                setVolume(volume, -1);
-                                iconvol();
-                                osd_show(OSD_VOLUME);
-                            }
+                    if (val == PRESSED && isKeytesterRunning() == 0) {
+                        if (modifierHeld(menu_pressed, Select_pressed)) {
+                            modifyBrightness(-1);
+                            osd_show(OSD_BRIGHTNESS);
                         } else {
-                            if (val == PRESSED && Select_pressed) {
-                                modifyBrightness(-1);
-                                osd_show(OSD_BRIGHTNESS);
-                            } else if (val == PRESSED) {
-                                loadSettingsCache();
-                                volume = sc.vol;
-                                setVolume(volume, -1);
-                                iconvol();
-                                osd_show(OSD_VOLUME);
-                            }
+                            loadSettingsCache();
+                            volume = sc.vol;
+                            setVolume(volume, -1);
+                            iconvol();
+                            osd_show(OSD_VOLUME);
                         }
                     }
                     break;
@@ -1742,15 +1800,16 @@ int main (int argc, char *argv[]) {
                         setmute(0);
                         sethibernate(0);
                         setcpu_optimized(0);
-                        if (!mmModel && wifi_was_enabled_before_sleep && !isGMURunning()) {
-                            wifiOn();
-                            wifiReconnectIfNeeded();
-                        }
                         if (!isGMERunning() && !isGMURunning()) {
                             getVolume();
                         }
 
                         display_setScreen(1);
+
+                        /* WiFi after the screen is back on, in the background (same steps and waits) */
+                        if (!mmModel && wifi_was_enabled_before_sleep && !isGMURunning()) {
+                            wifiResumeBackground();
+                        }
                         power_pressed = 0;
                         repeat_power = 0;
                         sleep = 0;
@@ -1758,21 +1817,20 @@ int main (int argc, char *argv[]) {
 						is_music_playing = 0;
 						cpu_set_mode = 0;
                     } else if (hv == 0 && sleep == 0) {
+                        /* a WiFi reconnection still running finishes before anything is paused */
+                        wifiWaitBackground();
                         active_tape_mode = tapeValue;
 						system("touch /mnt/SDCARD/.simplemenu/sleep; sync");
                         
                         if (tapeValue == 2) {
                             sleep_start_time = time(NULL);
-							system("sed -i 's/^savestate_auto_save.*/savestate_auto_save = \"true\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
-                            system("sed -i 's/^savestate_auto_load.*/savestate_auto_load = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
+							system("sed -i -e 's/^savestate_auto_save.*/savestate_auto_save = \"true\"/' -e 's/^savestate_auto_load.*/savestate_auto_load = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
                         } else if (tapeValue == 4) {
                             sleep_start_time = time(NULL);
-							system("sed -i 's/^savestate_auto_save.*/savestate_auto_save = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
-                            system("sed -i 's/^savestate_auto_load.*/savestate_auto_load = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
+							system("sed -i -e 's/^savestate_auto_save.*/savestate_auto_save = \"false\"/' -e 's/^savestate_auto_load.*/savestate_auto_load = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
                         } else {
                             sleep_start_time = 0;
-							system("sed -i 's/^savestate_auto_save.*/savestate_auto_save = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
-                            system("sed -i 's/^savestate_auto_load.*/savestate_auto_load = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
+							system("sed -i -e 's/^savestate_auto_save.*/savestate_auto_save = \"false\"/' -e 's/^savestate_auto_load.*/savestate_auto_load = \"false\"/' /mnt/SDCARD/RetroArch/.retroarch/retroarch.cfg; sync");
                         }
 
                         display_setScreen(0);
@@ -1805,7 +1863,7 @@ int main (int argc, char *argv[]) {
                                 	setcpu_optimized(3);
                             	} else if (isPcsxRunning() == 1) {
                                 	setcpu_optimized(3);
-                            	} else if (isFBNeoRunning() == 1) {
+                            	} else if (isFBNeoRunning() == 1 || isOpenmsxRunning() == 1 || isZesaruxRunning() == 1) {
                                 	setcpu_optimized(3);
                             	} else if (isPico8Running() == 1) {
                                 	setcpu_optimized(3);

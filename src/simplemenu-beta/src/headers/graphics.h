@@ -24,6 +24,7 @@ void genericDrawMultiLineTextOnScreen(TTF_Font *font, TTF_Font *outline, int x, 
 void displayCenteredSurface(SDL_Surface *surface);
 void drawGameNumber(char *buf, int x, int y);
 void displaySurface(SDL_Surface *surface, int x, int y);
+SDL_Surface *createIconVariant(SDL_Surface *src, int grey, int alphaPct, int tintR, int tintG, int tintB);
 int drawImage(SDL_Surface* display, SDL_Surface *image, int x, int y, int xx, int yy , const double newwidth, const double newheight, int transparent, int smoothing);
 int calculateProportionalSizeOrDistance1(int number);
 SDL_Surface *resizeSurfaceToScreenSize(SDL_Surface *surface);

@@ -610,29 +610,36 @@ def startap():
 	SU.Popen(['/bin/sed', '-i', "s/\"wifi\":\s*[01]/\"wifi\": 1/", '/appconfigs/system.json'], close_fds=True).wait()
 	SU.Popen(['/customer/app/axp_test', 'wifion'], close_fds=True).wait()
 	SU.Popen(['sleep', '2'], close_fds=True).wait()
-	#SU.Popen(['/config/wifi/ssw01bInit.sh'], close_fds=True).wait()
-	while True:
-		if SU.Popen(['/sbin/ifconfig', 'wlan0'], close_fds=True).wait() == 0:
-			break
-			time.sleep(0.1);
-		else:
-			#SU.Popen(['/config/wifi/ssw01bClose.sh'], close_fds=True).wait()
-			modal('Failed to create ADHOC...', wait=True)
-			redraw()
+	def fail(stage):
+		modal('AP failed: ' + stage, wait=True)
+		redraw()
+		return False
+
+	# BusyBox timeout bounds setup even when an interface command hangs.
+	def setup(args):
+		try:
+			return SU.call(['timeout', '-t', '3', '-s', 'KILL'] + args, close_fds=True) == 0
+		except OSError:
 			return False
-		
-	SU.Popen(['/sbin/ifconfig', 'wlan0', 'up'], close_fds=True).wait()
-	SU.Popen(['/mnt/SDCARD/Koriki/bin/iwconfig', 'wlan0', 'mode', 'master'], close_fds=True).wait()
-	SU.Popen(['/mnt/SDCARD/Koriki/bin/iw', 'dev', 'wlan0', 'set', 'type', '__ap'], close_fds=True).wait()
-	SU.Popen(['/mnt/SDCARD/Koriki/bin/hostapd', '-P' ,'/var/run/hostapd', '-B', '-i', 'wlan0', '/mnt/SDCARD/App/Wifi/hostapd.conf'], close_fds=True).wait()
+
+	if not setup(['/sbin/ifconfig', 'wlan0', 'up']):
+		return fail('wlan0')
+	setup(['/mnt/SDCARD/Koriki/bin/iwconfig', 'wlan0', 'mode', 'master'])
+	setup(['/mnt/SDCARD/Koriki/bin/iw', 'dev', 'wlan0', 'set', 'type', '__ap'])
+	if not setup(['/mnt/SDCARD/Koriki/bin/hostapd', '-P', '/var/run/hostapd', '-B', '-i', 'wlan0',
+		      '/mnt/SDCARD/App/Wifi/hostapd.conf']):
+		return fail('hostapd')
 	time.sleep(0.5)
-	SU.Popen(['/sbin/ifconfig', 'wlan0', '192.168.4.100', 'netmask', '255.255.255.0', 'up'], close_fds=True).wait()
-	SU.Popen(['/mnt/SDCARD/Koriki/bin/dnsmasq', '-i', 'wlan0', '-C', '/mnt/SDCARD/App/Wifi/dnsmasq.conf'], close_fds=True)
-	time.sleep(2.0)
-	#SU.Popen(['ip', 'route', 'add', 'default', 'via', '192.168.4.100'], close_fds=True).wait()
-	#SU.Popen(['/mnt/SDCARD/Koriki/bin/dhcpcd', '-f', '/mnt/SDCARD/App/Wifi/udhcpd.conf'], close_fds=True)
-	#SU.Popen(['sysctl', '-w', 'net.ipv4.ip_forward=1'], close_fds=True).wait()
-	#SU.Popen(['/mnt/SDCARD/Koriki/bin/openport', '55435'], close_fds=True)
+	if not setup(['/sbin/ifconfig', 'wlan0', '192.168.4.100', 'netmask', '255.255.255.0', 'up']):
+		setup(['pkill', '-9', 'hostapd'])
+		return fail('AP address')
+
+	# In daemon mode dnsmasq reports startup errors to its waiting parent.
+	if not setup(['/mnt/SDCARD/Koriki/bin/dnsmasq', '-i', 'wlan0', '-C',
+		      '/mnt/SDCARD/App/Wifi/dnsmasq.conf']) or not setup(['pidof', 'dnsmasq']):
+		setup(['pkill', '-9', 'dnsmasq'])
+		setup(['pkill', '-9', 'hostapd'])
+		return fail('DHCP (dnsmasq)')
 	modal('ADHOC created!', timeout=True)
 	modal('AP MiyooMini Pass 12345678', wait=True)
 	return True
@@ -1393,6 +1400,10 @@ def create_saved_networks_menu():
 	for confName in sorted(listdir(netconfdir)):
 		if not confName.endswith('.conf'):
 			continue
+		# <ssid>_wpa.conf is the wpa_supplicant copy written by writeconfig(),
+		# not this format: parsing it printed "Error parsing conf line"
+		if confName.endswith('_wpa.conf'):
+			continue
 		ssid = unquote_plus(confName[:-5])
 
 		detail = {
@@ -1405,6 +1416,8 @@ def create_saved_networks_menu():
 		try:
 			with open(netconfdir + confName) as f:
 				for line in f:
+					if '=' not in line:		# blank or foreign line
+						continue
 					key, value = line.split('=', 1)
 					key = key.strip()
 					value = value.strip()

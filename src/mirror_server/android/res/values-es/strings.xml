@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hint">Inicia Apps → Mirror en la consola y elígela aquí.</string>
+    <string name="last">Conectar a %1$s</string>
+    <string name="search">Buscar consolas</string>
+    <string name="searching">Buscando en %1$s.x… (%2$d/254)</string>
+    <string name="found_none">No se ha encontrado ninguna consola. ¿Está en marcha el servicio Mirror?</string>
+    <string name="found">Encontradas: %1$d</string>
+    <string name="no_network">Sin conexión de red</string>
+    <string name="manual">Dirección de la consola</string>
+    <string name="connect">Conectar</string>
+    <string name="connecting">Conectando con %1$s…</string>
+    <string name="reconnecting">Reconectando con %1$s…</string>
+    <string name="mode_fit">Escalado: llenar la pantalla</string>
+    <string name="mode_int">Escalado: múltiplo entero</string>
+    <string name="keys">OK: cambiar escalado · Atrás: elegir consola</string>
+</resources>

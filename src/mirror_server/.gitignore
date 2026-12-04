@@ -1,0 +1,8 @@
+app/Mirror/mjpgd
+app/Mirror/kp
+app/Mirror/settings.txt
+src/page.h
+dist/
+*.pyc
+android/build/
+android/KorikiMirror.apk

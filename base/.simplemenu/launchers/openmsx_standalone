@@ -1,0 +1,69 @@
+#!/bin/sh
+# Lanzador de simplemenu para openMSX (standalone, SDL2 -> mi_ao directo)
+# Igual que drastic/OpenBOR_PLUS: si audiofix esta activo hay que parar
+# audioserver para liberar mi_ao, y volver a arrancarlo al salir.
+
+runsvr=`/customer/app/jsonval audiofix`
+
+if [ "$runsvr" != "0" ]; then
+	FILE=/customer/app/axp_test
+
+	if [ -f /mnt/SDCARD/Koriki/lib/libpadsp.so ]; then
+		unset LD_PRELOAD
+	fi
+
+	if [ -f "$FILE" ]; then
+		killall audioserver
+		killall audioserver.plu
+	else
+		killall audioserver
+		killall audioserver.min
+	fi
+	FILE2=/tmp/audioserver_on
+	if [ -f "$FILE2" ]; then
+		rm /tmp/audioserver_on
+		/mnt/SDCARD/Koriki/bin/freemma > /dev/null
+	fi
+fi
+
+cd /mnt/SDCARD/App/openmsx
+
+if [ -z "$1" ]; then
+    # Desde Apps: sin juego
+    ./launch.sh
+elif [ "${1##*.}" = "7z" ] || [ "${1##*.}" = "7Z" ]; then
+    # openMSX no abre .7z
+    if temp_dir=$(mktemp -d /tmp/openmsx.XXXXXX); then
+        if 7zr x "$1" -o"$temp_dir"; then
+            file_to_run=$(find "$temp_dir" -type f \( -iname "*.rom" -o -iname "*.ri" -o -iname "*.mx1" -o -iname "*.mx2" -o -iname "*.col" -o -iname "*.dsk" -o -iname "*.di1" -o -iname "*.di2" -o -iname "*.dmk" -o -iname "*.xsa" -o -iname "*.cas" -o -iname "*.wav" \) | head -n 1)
+            if [ -n "$file_to_run" ]; then
+                ./launch.sh "$file_to_run"
+            else
+                echo "No openMSX game found."
+            fi
+        fi
+        rm -r "$temp_dir"
+    fi
+else
+    ./launch.sh "$1"
+fi
+
+runsvr=`/customer/app/jsonval audiofix`
+if [ "$runsvr" != "0" ]; then
+	touch /tmp/audioserver_on
+	/mnt/SDCARD/Koriki/bin/audioserver &
+	# Restaurar el volumen cuando audioserver vuelva a abrir mi_ao.
+	(
+		vol_db=$(( $(/customer/app/jsonval vol) * 3 - 60 ))
+		i=0
+		while [ "$i" -lt 50 ] && ! grep -q "^LineOut *48000" /proc/mi_modules/mi_ao/mi_ao0 2>/dev/null; do
+			sleep 0.2
+			i=$((i+1))
+		done
+		echo "set_ao_volume 0 $vol_db" > /proc/mi_modules/mi_ao/mi_ao0
+		echo "set_ao_volume 1 $vol_db" > /proc/mi_modules/mi_ao/mi_ao0
+	) &
+	if [ -f /mnt/SDCARD/Koriki/lib/libpadsp.so ]; then
+		export LD_PRELOAD=/mnt/SDCARD/Koriki/lib/libpadsp.so
+	fi
+fi
